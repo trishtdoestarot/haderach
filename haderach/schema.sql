@@ -115,19 +115,6 @@ CREATE TABLE IF NOT EXISTS loom_state (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Loom state: durable weaving working set (The Loom, ported from Lilith —
--- hers was in-memory only and died on restart; this is the fix). Single row
--- (id=1): working_set JSONB (the loaded threads), last_swap_action
--- (load/keep/swap), last_swap_at, updated_at. Derived state, not memory
--- content: the append-only guarantee over memories/chunks is untouched.
-CREATE TABLE IF NOT EXISTS loom_state (
-    id INTEGER PRIMARY KEY,
-    working_set JSONB,
-    last_swap_action TEXT,
-    last_swap_at TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
 -- Recall events: durable loop/novelty detection log (recall-side history).
 -- Append-only; the recall path stays a pure function of the query — this is
 -- the *memory of what has already been surfaced*. Each event stores the raw +
