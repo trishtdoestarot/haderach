@@ -177,7 +177,7 @@ hermes-haderach/
 - [x] Conflict & supersession: declared `supersedes` links, auto near-duplicate flagging, recall annotations, open-conflict auto-pull
 - [x] Associative plasticity — activation-based reinforcement: co-recall and graph traversal strengthen paths (Hebbian layer, LLM-free; `associations` table; `HADERACH_ASSOC=false` to disable)
 - [x] Affective state (PAD) + resonance feedback — ported from the Lilith plugin, opt-in (`haderach/affect.py`; durable `pad_state` table; affective warp on recall; `HADERACH_AFFECT=false` to disable auto mechanisms)
-- [ ] Loop/novelty detection on the recall side
+- [x] Loop/novelty detection on the recall side — durable `recall_events` log; recall responses annotated with typed loop verdict (`none | session | cross_session`) + novelty counts; loop-break with best unseen items + pivot hint; opt-in dampen (`haderach/loop.py`; `HADERACH_LOOP=false` to disable; `HADERACH_LOOP_SCOPE=global` for Honcho-style cross-session)
 - [ ] `haderach export` / `haderach import` for migration between agents
 - [ ] CI (GitHub Actions: pytest + a Postgres service container)
 

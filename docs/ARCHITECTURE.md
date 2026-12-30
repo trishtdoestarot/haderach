@@ -193,6 +193,43 @@ the agent can always quote the un-summarized record.
 Content stays append-only; conflict/supersession links are governance
 metadata set by the write path, never a silent rewrite of history.
 
+## Loop/novelty detection (recall-side history)
+
+Agents can loop: re-ask the same or lightly rephrased question, get the
+same hits back, burn turns re-reading what they already have. The recall
+path itself stays a pure function of the query — `haderach/loop.py` adds
+the *memory of what has already been surfaced* on top:
+
+- **Durable event log** — `recall_events` (append-only): per recall, the
+  raw + normalized query, the query embedding when available
+  (paraphrase-robust similarity), the surfaced memory ids, and the
+  verdicts. Self-explaining; detection logic stays re-derivable.
+- **Typed verdict** — a same-session repeat is a *stuck* loop
+  (`kind=session`); the same query/hits surfacing in OTHER sessions is a
+  *recurring topic* (`kind=cross_session`) — established context, not a
+  failure mode. Both pools are evaluated and labeled, so the store
+  accumulates the distinction (per-kind counts reported in
+  `haderach state`).
+- **Fire rule** — an event fires a loop when
+  `query_similarity >= HADERACH_LOOP_QUERY_SIM` (0.85; 1.0 for equal
+  normalized queries, else cosine of stored embeddings) AND
+  `jaccard(current_ids, event_ids) >= HADERACH_LOOP_OVERLAP` (0.50),
+  applied separately to each pool. Deterministic with the log fixed.
+- **Loop-break** — on a fired loop the response carries the best *unseen*
+  items (wider pool fetch, `limit*4`, filtered against the recent-seen
+  union, capped at `HADERACH_NOVEL_LIMIT`) plus a pivot hint
+  (associate from a returned memory, or rephrase). Flag, never rewrite:
+  soft re-ranking of seen hits is an explicit env opt-in
+  (`HADERACH_LOOP_DAMPEN`).
+- **Config** — `HADERACH_LOOP` (on), `HADERACH_LOOP_SCOPE`
+  (`session` | `global`, Honcho-style), `HADERACH_LOOP_MAX_AGE_HOURS`
+  (24; 0 = unbounded), `HADERACH_LOOP_QUERY_SIM`, `HADERACH_LOOP_OVERLAP`,
+  `HADERACH_LOOP_WINDOW` (8), `HADERACH_NOVEL_LIMIT` (5),
+  `HADERACH_LOOP_DAMPEN` (off). Effective config is reported in
+  `haderach state`, not assumed.
+- **Fail-open** — any loop-layer error is swallowed; recall never blocks
+  on its own history.
+
 ## Integrity model
 
 `hash = sha256(content)` + `prev_hash` linking gives two guarantees:

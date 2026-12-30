@@ -135,31 +135,25 @@ def test_classify_not_on_low_overlap():
 
 
 def test_classify_threshold_boundaries():
-    # overlap exactly at 0.5 (2/4) fires; just above 0.5 does not.
+    # overlap exactly at 0.5 fires: cur={1}, event={1,2} -> 1/2 = 0.5
     kind_at, _ = LP.classify(
-        [_event(1, "blue river", (1, 2, 3, 4))],
-        [],
-        "blue river",
-        None,
-        [1, 2, 9, 8],  # |∩|=2, |∪|=6 -> 1/3? no: ∩={1,2}=2, ∪={1,2,3,4,9,8}=6 -> 0.333
-    )
-    # Construct exact 0.5: cur={1,2,3,4}, event={1,2,5,6}: ∩=2, ∪=6 -> 1/3.
-    # Exact 0.5 needs ∩/∪ = 0.5: cur={1,2}, event={1,3}: ∩=1, ∪=3 -> 1/3.
-    # cur={1,2}, event={1,2}: 1.0. Use ∩=2, ∪=4: cur={1,2,3,4}, ev={1,2,5,6}
-    # gives 2/6. True 0.5: ∩=1, ∪=2 impossible with distinct ids unless
-    # subset. So: cur={1,2}, ev={1,3,4,5,6,7} -> 1/7. Use exact 0.5 via
-    # ∩=2 ∪=4: cur={1,2,3,4}, ev={1,2,3,5}: ∩=3, ∪=5. Use ∩=1, ∪=2:
-    # cur={1}, ev={1,2} -> 0.5 exactly.
-    kind_half, _ = LP.classify(
         [_event(2, "blue river", (1, 2))], [], "blue river", None, [1]
     )
-    assert kind_half == "session"
+    assert kind_at == "session"
+    # just below 0.5: cur={1}, event={1,2,3} -> 1/3 < 0.5
     kind_below, _ = LP.classify(
         [_event(3, "blue river", (1, 2, 3))], [], "blue river", None, [1]
     )
-    assert kind_below == "none"  # 1/3 < 0.5
-    assert kind_at in ("none", "session")  # sanity: 1/3 < 0.5
-    assert kind_at == "none"
+    assert kind_below == "none"
+    # overlap above (3/5 = 0.6) also fires
+    kind_above, _ = LP.classify(
+        [_event(4, "blue river", (1, 2, 3, 4))],
+        [],
+        "blue river",
+        None,
+        [1, 2, 3, 5],
+    )
+    assert kind_above == "session"
 
 
 def test_classify_session_dominates_cross_with_both_recorded():
