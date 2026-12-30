@@ -35,6 +35,7 @@ logger = logging.getLogger("HADERACH")
 from . import recall as R
 from . import associations as A
 from . import affect as F
+from . import loom as L
 from .chunking import split_into_chunks
 from .config import Config
 from .db import Database
@@ -224,6 +225,19 @@ class HaderachProvider(MemoryProvider):
                 ),
                 "parameters": {},
             },
+            {
+                "name": "haderach_loom",
+                "description": (
+                    "The Loom (weaving subsystem) state: the pinned identity "
+                    "core (HOLY/SACRED — the always-on memory prefix), the "
+                    "durable working set of loaded threads, active threads, "
+                    "and the keep/swap config. The working set persists in "
+                    "Postgres (survives restarts); it keeps a thread while the "
+                    "stimulus is stable (Jaccard overlap >= swap_similarity) "
+                    "and swaps it only when the stimulus shifts."
+                ),
+                "parameters": {},
+            },
         ]
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
@@ -239,6 +253,8 @@ class HaderachProvider(MemoryProvider):
             return self._tool_affect(args)
         if tool_name == "haderach_emotion":
             return self._tool_emotion()
+        if tool_name == "haderach_loom":
+            return self._tool_loom()
         return f"Unknown tool: {tool_name}"
 
     def _tool_remember(self, args: Dict[str, Any]) -> str:
@@ -530,13 +546,52 @@ class HaderachProvider(MemoryProvider):
                     transcript_hits = R.recall_transcript_chunks(conn, query)
             else:
                 memories = []
+            # The Loom (weaving subsystem): pin the identity core (HOLY/SACRED),
+            # weave in graph neighbors of the query hits, and maintain the
+            # durable working set (keep/swap on stimulus shift). Composes the
+            # ladder + HNSW; deterministic; fail-open; off via HADERACH_LOOM=false.
+            loom_cfg = L.LoomConfig.from_env()
+            loom_status: Optional[Dict[str, Any]] = None
+            if loom_cfg.enabled and query:
+                prefix = L.select_identity_prefix(conn, loom_cfg.prefix_limit)
+                mem_ids = [m["id"] for m in memories if m.get("id") is not None]
+                assoc: List[Dict[str, Any]] = []
+                if hnsw_index is not None:
+                    assoc = L.associative_neighbors(
+                        hnsw_index,
+                        mem_ids,
+                        (lambda ids: self._fetch_docs_by_ids(conn, ids)),
+                        limit=loom_cfg.assoc_limit,
+                        exclude=mem_ids,
+                    )
+                loaded = L.load_working_set(conn)
+                new_threads, loom_action = L.update_working_set(
+                    loaded,
+                    memories + assoc,
+                    swap_similarity=loom_cfg.swap_similarity,
+                    working_max=loom_cfg.working_max,
+                )
+                L.save_working_set(conn, new_threads, loom_action)
+                memories = L.weave(prefix, new_threads, tier_caps=loom_cfg.tier_caps)
+                loom_status = L.working_set_status(
+                    new_threads,
+                    working_max=loom_cfg.working_max,
+                    swap_similarity=loom_cfg.swap_similarity,
+                    resonance_floor=loom_cfg.resonance_floor,
+                    last_swap_action=loom_action,
+                )
             sessions = R.recall_sessions(conn, limit=5)
 
         out: List[str] = []
         if memories:
             out.append(f"--- MEMORIES ({len(memories)}) ---")
             for m in memories:
-                via = f" via={m['_via']} rrf={m['_rrf_score']}" if "_via" in m else ""
+                if m.get("_pinned"):
+                    via = " [PINNED identity] via=loom:identity"
+                elif "_via" in m:
+                    via = f" via={m['_via']}" + (f" rrf={m['_rrf_score']}" if "_rrf_score" in m else "")
+                else:
+                    via = ""
                 out.append(
                     f"[{m['veracity']}] {m['topic']} "
                     f"(source={m['source']} status={m['status']} scope={m['scope']}){via}\n"
@@ -573,6 +628,18 @@ class HaderachProvider(MemoryProvider):
         else:
             out.append("--- MEMORIES ---")
             out.append("no matches" if query else "(no query given)")
+        if loom_status:
+            out.append("--- LOOM (weaving) ---")
+            pinned = sum(1 for m in memories if m.get("_pinned"))
+            out.append(
+                f"identity core pinned: {pinned} | working set: "
+                f"{loom_status['working_set_size']}/{loom_status['working_memory_max']} "
+                f"(last_swap={loom_status['last_swap_action']}, "
+                f"resonance_floor={loom_status['resonance_floor']}, "
+                f"swap_sim={loom_status['swap_similarity']})"
+            )
+            if loom_status["current_threads"]:
+                out.append("active threads: " + "; ".join(loom_status["current_threads"]))
         if transcript_hits:
             out.append("--- TRANSCRIPT (verbatim, hash-chained) ---")
             for t in transcript_hits:
@@ -868,6 +935,45 @@ class HaderachProvider(MemoryProvider):
                     f"    {r['ts']} {r['kind']} \"{r['label']}\" intensity={r['intensity']:.2f}"
                 )
         return "\n".join(lines)
+
+    def _tool_loom(self) -> str:
+        """The Loom (weaving subsystem) state: identity core (pinned), durable
+        working set, active threads, and keep/swap config."""
+        loom_cfg = L.LoomConfig.from_env()
+        prefix: List[Dict[str, Any]] = []
+        threads: List[Dict[str, Any]] = []
+        try:
+            with self._db.connection() as conn:
+                prefix = L.select_identity_prefix(conn, loom_cfg.prefix_limit)
+                threads = L.load_working_set(conn)
+        except Exception:
+            pass  # DB unavailable — report config + empty state
+        status = L.working_set_status(
+            threads,
+            working_max=loom_cfg.working_max,
+            swap_similarity=loom_cfg.swap_similarity,
+            resonance_floor=loom_cfg.resonance_floor,
+        )
+        out = ["--- LOOM (weaving subsystem) ---"]
+        out.append(f"enabled: {loom_cfg.enabled}")
+        out.append(f"identity core (pinned, always-on prefix): {len(prefix)}")
+        for m in prefix:
+            out.append(
+                f"  [PINNED tier={m.get('tier')}] {m.get('topic')} (veracity={m.get('veracity')})"
+            )
+        out.append(
+            f"working set: {status['working_set_size']}/{status['working_memory_max']} "
+            f"(durable in loom_state)"
+        )
+        out.append(
+            f"config: resonance_floor={status['resonance_floor']} "
+            f"swap_similarity={status['swap_similarity']} assoc_limit={loom_cfg.assoc_limit}"
+        )
+        if status["current_threads"]:
+            out.append("active threads: " + "; ".join(status["current_threads"]))
+        else:
+            out.append("active threads: (none loaded — populates on first recall)")
+        return "\n".join(out)
 
     # ------------------------------------------------------------------
     # Recall / prefetch

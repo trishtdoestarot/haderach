@@ -35,6 +35,7 @@ def test_tool_schemas_shape(provider):
         "haderach_state",
         "haderach_affect",
         "haderach_emotion",
+        "haderach_loom",
     }
     for s in schemas:
         assert "description" in s

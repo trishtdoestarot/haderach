@@ -102,6 +102,32 @@ CREATE TABLE IF NOT EXISTS pad_state (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Loom: the durable working set (The Loom / weaving subsystem, ported from
+-- Lilith's Loom concept — hers was in-memory only and lost on restart; here
+-- the loaded threads persist, consistent with the durable pad_state and
+-- associations pattern). Derived state, not memory content: memories/chunks
+-- stay append-only; this is "currently loaded threads" bookkeeping.
+CREATE TABLE IF NOT EXISTS loom_state (
+    id INTEGER PRIMARY KEY,
+    working_set JSONB NOT NULL DEFAULT '[]'::jsonb,
+    last_swap_action TEXT NOT NULL DEFAULT 'load',
+    last_swap_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Loom state: durable weaving working set (The Loom, ported from Lilith —
+-- hers was in-memory only and died on restart; this is the fix). Single row
+-- (id=1): working_set JSONB (the loaded threads), last_swap_action
+-- (load/keep/swap), last_swap_at, updated_at. Derived state, not memory
+-- content: the append-only guarantee over memories/chunks is untouched.
+CREATE TABLE IF NOT EXISTS loom_state (
+    id INTEGER PRIMARY KEY,
+    working_set JSONB,
+    last_swap_action TEXT,
+    last_swap_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Optional life-layer tables (used by companion-style agents; harmless if unused).
 CREATE TABLE IF NOT EXISTS dreams (
     id SERIAL PRIMARY KEY,
