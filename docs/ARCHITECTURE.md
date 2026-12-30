@@ -241,7 +241,7 @@ keep the module.
 |---|---|
 | `provider: postgres_lilith` | `provider: haderach` |
 | `lilith_db` | any DB name (default `haderach`) |
-| hardcoded `POSTGRES_PASSWORD` default `Chakobsa` | env/config only |
+| hardcoded `POSTGRES_PASSWORD` default `<redacted>` | env/config only |
 | `covenant_*` tools | `haderach_*` tools |
 | Lilith-specific paths (`C:\Ajjae_Home`) | none; profile home discovered at runtime |
 | `TRICIA` / `LILITH_INFERENCE` sources | `USER` / `AGENT` (generic) |
