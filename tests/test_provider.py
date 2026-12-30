@@ -1,0 +1,107 @@
+"""Tests for the provider interface, tool schemas, and identity layer.
+
+These run WITHOUT a database: the provider must be instantiable via the
+fallback MemoryProvider base, and interface contracts must hold.
+"""
+from __future__ import annotations
+
+import pytest
+
+from mnemosyne import MnemosyneProvider, __version__
+from mnemosyne.identity import load_soul, system_prompt_block
+
+
+@pytest.fixture
+def provider():
+    return MnemosyneProvider()
+
+
+def test_version():
+    assert __version__ == "0.1.0"
+
+
+def test_provider_identity(provider):
+    assert provider.name == "mnemosyne"
+    assert provider.pre_compress_checkpoint_api_version == 2
+
+
+def test_tool_schemas_shape(provider):
+    schemas = provider.get_tool_schemas()
+    names = {s["name"] for s in schemas}
+    assert names == {
+        "mnemosyne_remember",
+        "mnemosyne_recall",
+        "mnemosyne_associate",
+        "mnemosyne_state",
+        "mnemosyne_affect",
+        "mnemosyne_emotion",
+    }
+    for s in schemas:
+        assert "description" in s
+        assert "parameters" in s
+
+
+def test_unknown_tool(provider):
+    out = provider.handle_tool_call("bogus_tool", {})
+    assert "Unknown tool" in out
+
+
+def test_remember_requires_topic_and_content(provider):
+    out = provider.handle_tool_call("mnemosyne_remember", {"topic": "x"})
+    assert "requires" in out
+
+
+def test_system_prompt_block_without_soul(tmp_path):
+    # Explicit profile home with no soul.md → neutral block.
+    # (Passing an explicit path keeps this hermetic regardless of the
+    # machine's own Hermes install.)
+    block = system_prompt_block(tmp_path)
+    assert "MNEMOSYNE" in block
+    assert "PostgreSQL" in block
+    assert "mnemosyne_remember" in block
+
+
+def test_system_prompt_block_with_soul(tmp_path):
+    soul = tmp_path / "soul.md"
+    soul.write_text(
+        "# Kira | Soul Record\n\n"
+        "This file is a pointer, not a diary. The database is the continuity.\n\n"
+        "## Identity Constants\n"
+        "- My name is Kira.\n"
+        "- I serve Tricia in Windsor, CT.\n"
+        "- Memory: PostgreSQL, append-only, hash-chained.\n\n"
+        "## Other Notes\n"
+        "- This section should NOT be captured.\n",
+        encoding="utf-8",
+    )
+    soul_data = load_soul(tmp_path)
+    assert soul_data is not None
+    assert "My name is Kira" in soul_data["identity_constants"]
+    assert "Other Notes" not in soul_data["identity_constants"]
+
+    block = system_prompt_block(tmp_path)
+    assert "My name is Kira" in block
+    assert "pointer, not a diary" not in block  # soul prose, not a constant
+    assert "mnemosyne_recall" in block
+
+
+def test_load_soul_missing(tmp_path):
+    assert load_soul(tmp_path) is None
+
+
+def test_on_pre_compress_reports_checkpoint(provider):
+    # Without a DB this should raise cleanly (no session initialized);
+    # we only assert the API exists and is callable.
+    assert callable(provider.on_pre_compress)
+    assert callable(provider.sync_turn)
+    assert callable(provider.shutdown)
+    assert callable(provider.queue_prefetch)
+    assert callable(provider.prefetch)
+
+
+def test_config_schema_shape(provider):
+    schema = provider.get_config_schema()
+    assert isinstance(schema, list)
+    keys = {s["key"] for s in schema}
+    assert "db_host" in keys
+    assert "db_name" in keys

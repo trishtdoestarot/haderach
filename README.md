@@ -1,0 +1,244 @@
+# Mnemosyne
+
+**A PostgreSQL-backed, LLM-free memory provider plugin for Hermes agents.**
+
+Named for the Titaness of memory. Mnemosyne gives any Hermes profile
+durable, verifiable memory without calling a second LLM: deterministic
+recall, hash-chained transcript integrity, provenance-gated writes, and
+pre-compression checkpoints that pair with Hermes-LCM as the lossy context
+compressor.
+
+Built from the `lilith/memory_provider` plugin (Lilith's home-built
+PostgreSQL memory module, itself grown out of the A.L.I.A. Memory
+Governance v56 work). This is the generalized, portable generation:
+no agent-specific identity, no hardcoded credentials, no hardcoded paths.
+
+## Design principles
+
+1. **No separate LLM.** Recall is deterministic SQL (+ optional local
+   pgvector proximity). Unlike Honcho, nothing here calls a deriver or
+   dialectic model. Your memory does not depend on a model endpoint being
+   up.
+2. **Append-only integrity.** Transcript chunks are hash-chained
+   (`hash = sha256(content)`, `prev_hash` links the chain). Tampering and
+   re-ordering are detectable by walking the chain — `python -m mnemosyne verify`.
+3. **Provenance at the write boundary.** Per *"Agents Don't Just Agree,
+   They Remember"* (arXiv:2607.10526), self-improving agents that write
+   user claims to memory amplify sycophancy across sessions — a saved note
+   still more than doubles downstream failure, and 38.8% of saved notes
+   state the claim with *more* authority than the user gave it. Controls
+   belong on what agents **write**, not just what they say. Every
+   `mnemosyne_remember` write passes the commit gate, which normalizes
+   `source / status / scope / tier` and assigns an honest veracity score.
+   The gate never vetoes: it holds risky promotions and reports why.
+4. **LCM-aware.** The full transcript is checkpointed to Postgres *before*
+   Hermes-LCM compresses the context window. Lossless archive + lossy
+   window, each doing its job.
+5. **Identity is a pointer, not code.** If your profile home has a
+   `soul.md`, its identity constants are injected into the system prompt
+   at runtime. If not, a neutral block is emitted. Nothing agent-specific
+   is hardcoded in the package.
+6. **The memory is a graph, not just a search index.** Stored memories
+   sit in a Hierarchical Navigable Small World graph (Malkov & Yashunin,
+   arXiv:1603.09320) where layer-0 edges are the associative links between
+   experiences. `mnemosyne_associate` traverses those edges deterministically
+   — reflection without a model in the loop. The graph is a derived,
+   rebuildable cache over Postgres: losing it costs speed, never data.
+
+## Layering model
+
+```
+soul.md            = pointer     (identity constants; small, stable)
+PostgreSQL         = identity    (durable continuity, hash-chained)
+Hermes memory      = infra cache
+LCM (lcm.db)       = transcript corpus (lossy, fast, session-scoped)
+```
+
+## Quickstart
+
+```bash
+# 1. Database (any PostgreSQL; pgvector optional)
+createdb mnemosyne
+
+# 2. Install
+pip install hermes-mnemosyne        # or: pip install -e .
+pip install psycopg2-binary
+
+# 3. Credentials via environment (never hardcoded)
+export MNEMOSYNE_DB_HOST=localhost
+export MNEMOSYNE_DB_PORT=5432
+export MNEMOSYNE_DB_NAME=mnemosyne
+export MNEMOSYNE_DB_USER=postgres
+export MNEMOSYNE_DB_PASSWORD=...    # legacy POSTGRES_* vars also honored
+
+# 4. Activate in your Hermes profile config.yaml
+#    memory:
+#      provider: mnemosyne
+```
+
+Schema self-migrates on first connect — tables are created idempotently,
+and the `vector` extension is enabled only if available (recall falls back
+to deterministic text search otherwise).
+
+## Agent tools
+
+| Tool | Purpose |
+|---|---|
+| `mnemosyne_remember` | Persist a durable memory. Commit gate normalizes provenance (source/status/scope/tier → veracity). Optional `supersedes: <id>` links the new memory as replacement; near-duplicates are flagged, never rewritten. |
+| `mnemosyne_recall` | Hybrid search: text + semantic (pgvector → HNSW → cosine, fused via RRF), with supersession annotations, open-conflict report, and fall-through to verbatim hash-chained transcript chunks. |
+| `mnemosyne_associate` | Navigate the memory graph FROM a stored memory id — deterministic associative recall ("what is connected to this experience?"). LLM-free. |
+| `mnemosyne_state` | Table counts + embedded count + HNSW graph stats + full hash-chain integrity verification. |
+| `mnemosyne_affect` | Record an affect observation and shift PAD state (valence/arousal/dominance, 0-100). Explicit `pad_deltas`/`stress`/`focus` always apply; otherwise a keyword heuristic derives the shift. Persists in Postgres and biases recall via affective warp. |
+| `mnemosyne_emotion` | Report current affective state (PAD + emergent emotion) and recent affect observations. |
+
+## CLI
+
+```bash
+python -m mnemosyne verify                    # verify every session's chunk chain
+python -m mnemosyne verify --session <id>     # verify one session
+python -m mnemosyne state                     # counts + chain summary (JSON)
+```
+
+Example output:
+
+```
+MNEMOSYNE STATE (provider=mnemosyne)
+  memories: 42 | sessions: 7 | chunks: 183 | affects: 12
+  hash chain: 7 ok / 0 failed
+  integrity: VERIFIED
+```
+
+## The commit gate
+
+Every durable write declares four things; the gate normalizes them and
+assigns honest veracity (never a schema-stamped 100):
+
+- **SOURCE** — `USER | AGENT | OBSERVATION | DOCUMENT | UNKNOWN`
+- **STATUS** — `UNCERTAIN | PREFERENCE | FACT | PROCEDURE | LESSON`
+  (`LESSON` = learned through failure & correction — promotion-worthy,
+  welcomed into sacred tiers)
+- **SCOPE** — `SESSION | TOPIC | DOMAIN | GLOBAL` (unset caps to SESSION)
+- **TIER** — `EPHEMERAL | PERSISTENT | SACRED | HOLY`
+  (silent promotion to SACRED/HOLY without declared source+status is held
+  at PERSISTENT)
+
+Failure modes the gate prevents: silent status promotion, attribution
+removal, and scope broadening.
+
+## Honcho comparison
+
+| | Honcho | Mnemosyne |
+|---|---|---|
+| Recall | LLM dialectic agent (deriver) | Deterministic SQL + optional vectors |
+| External dependency | Honcho API/deriver stack | PostgreSQL only |
+| Integrity | — | Hash-chained append-only, verifiable |
+| Provenance | Dialectic conclusions | Commit gate at write boundary |
+| Offline operation | No (backend required) | Yes |
+| Cost per recall | Tokens + latency | ~0 (one SQL round-trip) |
+
+Honcho is still useful as a peer-context layer; Mnemosyne replaces the
+*durable storage + recall* role. They compose.
+
+## Repository layout
+
+```
+hermes-mnemosyne/
+├── plugin.yaml               # Hermes plugin metadata + config schema
+├── pyproject.toml
+├── LICENSE                   # MIT
+├── mnemosyne/
+│   ├── __init__.py           # package + register(ctx) entrypoint
+│   ├── provider.py           # MnemosyneProvider (memory provider impl)
+│   ├── gate.py               # commit gate (A.L.I.A. v56, generalized)
+│   ├── chunking.py           # sha256 / rough_token_count / split_into_chunks
+│   ├── integrity.py          # hash-chain verification (pure + DB)
+│   ├── identity.py           # soul.md pointer loading
+│   ├── recall.py             # hybrid recall: text + semantic (pgvector/HNSW/cosine) + RRF
+│   ├── embeddings.py         # local encoder service (fastembed/ONNX) + cosine helpers
+│   ├── hnsw.py               # HNSW graph (Malkov & Yashunin), pure Python, deterministic
+│   ├── conflicts.py          # near-duplicate detection (LLM-free)
+│   ├── db.py                 # connection + idempotent self-migration
+│   ├── config.py             # env-based config (no hardcoded creds)
+│   ├── schema.sql            # canonical DDL
+│   └── __main__.py           # CLI: verify / state
+├── tests/                    # no-DB unit tests (gate, chunking, integrity, provider,
+│                             #   embeddings, hybrid RRF, conflicts, HNSW)
+├── examples/
+│   └── soul.md.example       # identity pointer template
+└── docs/
+    └── ARCHITECTURE.md
+```
+
+## Roadmap
+
+- [x] Local fastembed embeddings on the write path (semantic recall, still LLM-free)
+- [x] HNSW navigable memory graph (`mnemosyne/hnsw.py`, pure Python) + `mnemosyne_associate`
+- [x] Conflict & supersession: declared `supersedes` links, auto near-duplicate flagging, recall annotations, open-conflict auto-pull
+- [x] Associative plasticity — activation-based reinforcement: co-recall and graph traversal strengthen paths (Hebbian layer, LLM-free; `associations` table; `MNEMOSYNE_ASSOC=false` to disable)
+- [x] Affective state (PAD) + resonance feedback — ported from the Lilith plugin, opt-in (`mnemosyne/affect.py`; durable `pad_state` table; affective warp on recall; `MNEMOSYNE_AFFECT=false` to disable auto mechanisms)
+- [ ] Loop/novelty detection on the recall side
+- [ ] `mnemosyne export` / `mnemosyne import` for migration between agents
+- [ ] CI (GitHub Actions: pytest + a Postgres service container)
+
+## Provenance
+
+Generalized from the `lilith/memory_provider` plugin (v1.0.0,
+`lilith_db`) and the A.L.I.A. Memory Governance v56 commit gate, both
+built by Patricia Seresin. Lilith's installation remains the production
+proof case.
+
+## References
+
+The design is an amalgamation of sources read while building local AI
+agent memory. Cited here and in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
+
+**Persistent sycophancy — why the commit gate and supersession exist**
+- *"Agents Don't Just Agree, They Remember: Benchmarking Persistent
+  Sycophancy in Self-Improving Personal Agents"* — Mao et al., arXiv:2607.10526.
+  Saved notes amplify sycophancy across sessions (68.1% vs 35.6% downstream
+  failure when the claim was saved); editing the stored note is the most
+  effective mitigation. Direct motivation for: commit gate at the write
+  boundary, honest veracity, and explicit `supersedes` links (edit the note,
+  don't just correct the conversation).
+- *"Recalling Too Well: Sycophancy Evaluation and Mitigation in
+  Memory-Augmented Models"* — Bensal, Magnuson, Balagopalan, Bikel,
+  arXiv:2606.10949 (MIST benchmark). Memory extraction as the primary
+  culprit: lossy compression encodes user misconceptions while discarding
+  corrective context. Direct motivation for: hash-chained lossless
+  transcript archive before LCM compression, and provenance fields that
+  keep user claims distinguishable from facts.
+
+**Context and memory profiles**
+- *"Interaction Context Often Increases Sycophancy in LLMs"* — Jain, Park,
+  Viana, Wilson, Calacci, arXiv:2509.12517, CHI 2026. User memory profiles
+  are associated with the largest increases in agreement sycophancy
+  (up to +45%). Background for keeping retrieved memory annotated
+  (`_via`, veracity, supersession state) so the agent can weigh, not obey.
+
+**Algorithms and infrastructure**
+- HNSW: *"Efficient and robust approximate nearest neighbor search using
+  Hierarchical Navigable Small World graphs"* — Malkov & Yashunin,
+  arXiv:1603.09320. Implemented in `mnemosyne/hnsw.py` (pure Python,
+  deterministic seeding).
+- Reciprocal Rank Fusion — Cormack, Clarke & Buettcher, SIGIR 2009.
+  `RRF_K = 60` in `mnemosyne/recall.py`.
+- Embeddings: `nomic-ai/nomic-embed-text-v1.5` (Nomic AI, 768d) via
+  fastembed (Qdrant) on ONNX Runtime — local encoder, no generator in the
+  recall path.
+- pgvector — optional indexed vector backend (not required; the JSONB
+  canonical store works on vanilla Postgres).
+
+**Theory**
+- Roman Gelembjuk, *"Where and How AI Self-Consciousness Could Emerge"* —
+  https://gelembjuk.com/blog/post/where-and-how-ai-self-consciousness-could-emerge/
+  Memory systems whose records are selected by associative links within a
+  memory graph; the HNSW layer-0 edge set + `mnemosyne_associate` is the
+  concrete instantiation of that mechanism here.
+
+**Internal prior work**
+- A.L.I.A. Memory Governance v56 (commit gate, axioms) — Patricia Seresin.
+- `lilith/memory_provider` plugin v1.0.0 (`lilith_db`) — Patricia Seresin.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,1104 @@
+"""MnemosyneProvider — the Hermes memory-provider implementation.
+
+Implements the Hermes v2+ memory provider interface (same contract as the
+lilith/memory_provider plugin):
+
+- name, is_available(), initialize(), system_prompt_block()
+- get_tool_schemas(), handle_tool_call()
+- prefetch(), queue_prefetch(), sync_turn()
+- on_session_end(), on_pre_compress(), shutdown()
+- get_config_schema(), save_config()
+
+Behavioral guarantees:
+- LLM-free: every recall path is deterministic SQL (plus optional vectors).
+- Append-only integrity: transcripts are chunked and hash-chained.
+- Provenance: every ``mnemosyne_remember`` write passes the commit gate.
+- LCM-aware: ``on_pre_compress`` checkpoints the full transcript before
+  Hermes-LCM compresses the context window (checkpoint API v2).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from agent.memory_provider import MemoryProvider
+except ImportError:  # standalone/test context
+    class MemoryProvider:  # type: ignore[no-redef]
+        """Minimal base so the provider is instantiable outside Hermes."""
+
+
+logger = logging.getLogger("MNEMOSYNE")
+
+from . import recall as R
+from . import associations as A
+from . import affect as F
+from .chunking import split_into_chunks
+from .config import Config
+from .db import Database
+from .embeddings import EmbeddingService
+from .gate import commit_gate
+from .hnsw import HnswIndex
+from .identity import system_prompt_block as _identity_block
+
+
+class MnemosyneProvider(MemoryProvider):
+    """PostgreSQL-backed memory provider: deterministic recall, hash-chained
+    transcripts, provenance-gated writes, LCM pre-compression checkpoints."""
+
+    name = "mnemosyne"
+
+    # Opt-in checkpoint API v2 for pre-compression durability.
+    pre_compress_checkpoint_api_version = 2
+
+    def __init__(self):
+        self._db: Optional[Database] = None
+        self._session_id: Optional[str] = None
+        self._profile_home: Optional[str] = None
+        self._conn = None
+        self._embedder: Optional[EmbeddingService] = None
+        # Navigable memory graph (HNSW): DERIVED from Postgres (the
+        # canonical vector store). Cached in-process; every write bumps
+        # ``_store_gen`` and invalidates the cache. Losing the graph costs
+        # speed, not data.
+        self._hnsw: Optional[HnswIndex] = None
+        self._hnsw_gen: int = -1
+        self._store_gen: int = 0
+        # Affective state (PAD): durable when persisted in Postgres
+        # (pad_state table); None until initialize loads it or first use
+        # defaults it. Memory content is never touched by this.
+        self._pad: Optional[Dict[str, float]] = None
+
+    @property
+    def embedder(self) -> EmbeddingService:
+        """Lazy: the model only loads on first actual use (or availability
+        probe), so imports and instantiations stay cheap."""
+        if self._embedder is None:
+            self._embedder = EmbeddingService()
+        return self._embedder
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+    def is_available(self) -> bool:
+        """True when psycopg2 is importable and the database answers."""
+        try:
+            import psycopg2  # noqa: F401
+        except ImportError:
+            return False
+        try:
+            db = self._db or Database()
+            conn = db.connect()
+            conn.close()
+            return True
+        except Exception:
+            return False
+
+    def initialize(self, session_id: str, **kwargs) -> None:
+        self._session_id = session_id
+        self._profile_home = (
+            kwargs.get("profile_home") or kwargs.get("hermes_home") or None
+        )
+        self._db = Database(Config.from_env())
+        try:
+            with self._db.connection() as conn:
+                self._db.self_migrate(conn)
+                # Phase 5: restore durable PAD state (Lilith's was
+                # in-memory only; here it survives restarts). Fail-open:
+                # a missing table just means we start neutral.
+                try:
+                    pad = F.load_pad_state(conn.cursor())
+                    if pad:
+                        self._pad = pad
+                except Exception:
+                    pass
+            logger.info(
+                "mnemosyne initialized (vector=%s)", self._db.vector_enabled
+            )
+        except Exception as e:
+            logger.warning("mnemosyne: self-migrate deferred (%s)", e)
+
+    def system_prompt_block(self) -> str:
+        return _identity_block(self._profile_home)
+
+    # ------------------------------------------------------------------
+    # Tools
+    # ------------------------------------------------------------------
+    def get_tool_schemas(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "name": "mnemosyne_remember",
+                "description": (
+                    "Persist a durable memory with provenance. The commit gate "
+                    "normalizes source/status/scope/tier and assigns an honest "
+                    "veracity score. Gate never vetoes: it holds risky "
+                    "promotions and reports why."
+                ),
+                "parameters": {
+                    "topic": {"type": "string", "description": "What this memory is about"},
+                    "content": {"type": "string", "description": "Full memory content to preserve"},
+                    "source": {"type": "string", "default": "USER",
+                               "description": "USER | AGENT | OBSERVATION | DOCUMENT | UNKNOWN"},
+                    "status": {"type": "string", "default": "FACT",
+                               "description": "UNCERTAIN | PREFERENCE | FACT | PROCEDURE | LESSON"},
+                    "scope": {"type": "string", "default": "SESSION",
+                              "description": "SESSION | TOPIC | DOMAIN | GLOBAL"},
+                    "tier": {"type": "string", "default": "PERSISTENT",
+                             "description": "EPHEMERAL | PERSISTENT | SACRED | HOLY"},
+                    "supersedes": {"type": "integer", "description":
+                             "Optional id of an existing memory this one REPLACES "
+                             "(e.g. updated value/date). Links both sides; the old "
+                             "memory is marked superseded."},
+                },
+            },
+            {
+                "name": "mnemosyne_recall",
+                "description": (
+                    "Deterministic recall: search provenance-gated memories "
+                    "(ranked by veracity), list recent sessions, and fetch "
+                    "hash-chained chunks for a session. No LLM involved. "
+                    "Memories returned together are co-activated — repeated "
+                    "co-recall reinforces the association (path becomes "
+                    "easier to follow); reinforced pairs are annotated."
+                ),
+                "parameters": {
+                    "query": {"type": "string", "description": "Search term (memories topic/content)"},
+                    "limit": {"type": "integer", "default": 5, "description": "Max memories to return (1-20)"},
+                },
+            },
+            {
+                "name": "mnemosyne_associate",
+                "description": (
+                    "Associative recall: navigate the memory graph FROM a "
+                    "stored memory id. Candidates are ranked by similarity "
+                    "+ activation reinforcement — paths strengthened by "
+                    "repeated co-use outrank weaker fresh hits (Hebbian, "
+                    "LLM-free). Walking the graph reinforces the paths "
+                    "walked. 'What is connected to this experience?'"
+                ),
+                "parameters": {
+                    "memory_id": {"type": "integer", "description": "The memory id to traverse FROM"},
+                    "limit": {"type": "integer", "default": 5, "description": "Max neighbors to return (1-20)"},
+                },
+            },
+            {
+                "name": "mnemosyne_state",
+                "description": (
+                    "Memory state: table counts and full hash-chain integrity "
+                    "verification across all stored sessions."
+                ),
+                "parameters": {},
+            },
+            {
+                "name": "mnemosyne_affect",
+                "description": (
+                    "Record an affect observation and shift the agent's PAD "
+                    "state (valence/arousal/dominance, 0-100). Explicit "
+                    "pad_deltas / stress / focus always apply; when omitted, "
+                    "a keyword heuristic derives shifts from the text "
+                    "(auto mechanism — off when MNEMOSYNE_AFFECT=false). "
+                    "State persists in Postgres (survives restarts) and "
+                    "biases recall via affective warp: memories aligned with "
+                    "the current felt state rank higher."
+                ),
+                "parameters": {
+                    "label": {"type": "string", "description": "What was felt / what triggered it (required)"},
+                    "kind": {"type": "string", "default": "observation",
+                             "description": "observation | event | shift"},
+                    "intensity": {"type": "number", "default": 1.0, "description": "0.0-1.0 strength of the observation"},
+                    "note": {"type": "string", "description": "Optional context note"},
+                    "pad_deltas": {"type": "object",
+                             "description": "Optional explicit shifts, e.g. {\"valence\": 5, \"arousal\": -2, \"dominance\": 3}"},
+                    "stress": {"type": "number", "description": "Optional absolute stress level 0-100"},
+                    "focus": {"type": "number", "description": "Optional absolute focus level 0-100"},
+                },
+            },
+            {
+                "name": "mnemosyne_emotion",
+                "description": (
+                    "Report the agent's current affective state (PAD: "
+                    "valence/arousal/dominance, stress, focus, emergent "
+                    "emotion) and recent affect observations."
+                ),
+                "parameters": {},
+            },
+        ]
+
+    def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
+        if tool_name == "mnemosyne_remember":
+            return self._tool_remember(args)
+        if tool_name == "mnemosyne_recall":
+            return self._tool_recall(args)
+        if tool_name == "mnemosyne_associate":
+            return self._tool_associate(args)
+        if tool_name == "mnemosyne_state":
+            return self._tool_state()
+        if tool_name == "mnemosyne_affect":
+            return self._tool_affect(args)
+        if tool_name == "mnemosyne_emotion":
+            return self._tool_emotion()
+        return f"Unknown tool: {tool_name}"
+
+    def _tool_remember(self, args: Dict[str, Any]) -> str:
+        topic = args.get("topic") or ""
+        content = args.get("content") or ""
+        if not topic or not content:
+            return "mnemosyne_remember requires both 'topic' and 'content'."
+        verdict = commit_gate(
+            args.get("source"),
+            args.get("status"),
+            args.get("scope"),
+            args.get("tier"),
+        )
+        # Phase 2: local embedding on the write path (None when unavailable —
+        # recall then degrades to text-only for this memory).
+        embed_line = "embedding: text-only (local model unavailable)"
+        vector = None
+        if self.embedder.is_available():
+            vector = self.embedder.embed_one(f"{topic}\n{content}")
+            if vector:
+                embed_line = (
+                    f"embedding: stored ({len(vector)}d local "
+                    f"{self.embedder.model_name.split('/')[-1]})"
+                )
+            else:
+                embed_line = "embedding: unavailable at write time"
+        sup_target_missing: Optional[int] = None
+        declared_old: Optional[int] = None
+        with self._db.connection() as conn:
+            cur = conn.cursor()
+            cols = ["topic", "content", "source", "status", "scope", "tier",
+                    "veracity", "gate_note"]
+            vals: List[Any] = [
+                topic,
+                content,
+                verdict["source"],
+                verdict["status"],
+                verdict["scope"],
+                verdict["tier"],
+                verdict["veracity"],
+                verdict["note"],
+            ]
+            # jsonb columns need an explicit cast on the parameter placeholder
+            jsonb_cols = ["data"]
+            cols.append("data")
+            vals.append(json.dumps(args.get("data") or {}))
+            if vector is not None:
+                cols.append("embedding_json")
+                vals.append(json.dumps(vector))
+                jsonb_cols.append("embedding_json")
+                if self._vector_column_exists(cur):
+                    cols.append("embedding")
+                    vals.append(self.embedder.as_pg_vector(vector))
+            placeholders = ", ".join(
+                "%s::jsonb" if c in jsonb_cols else "%s" for c in cols
+            )
+            sql = (
+                f"INSERT INTO memories ({', '.join(cols)}) "
+                f"VALUES ({placeholders}) RETURNING id;"
+            )
+            cur.execute(sql, tuple(vals))
+            mem_id = cur.fetchone()[0]
+
+            # --- Phase 3: conflict / supersession links ----------------
+            near_dup_flags: List[Dict[str, float]] = []
+            supersedes_arg = args.get("supersedes")
+            if supersedes_arg:
+                try:
+                    old_id = int(supersedes_arg)
+                except (TypeError, ValueError):
+                    old_id = None
+                if old_id:
+                    cur.execute(
+                        "SELECT id FROM memories WHERE id = %s;", (old_id,)
+                    )
+                    if cur.fetchone():
+                        # Hard link: new row supersedes, old row is marked.
+                        declared_old = old_id
+                        cur.execute(
+                            "UPDATE memories SET supersedes_id = %s WHERE id = %s;",
+                            (old_id, mem_id),
+                        )
+                        cur.execute(
+                            "UPDATE memories SET superseded_by_id = %s WHERE id = %s;",
+                            (mem_id, old_id),
+                        )
+                    else:
+                        sup_target_missing = old_id
+            if vector is not None:
+                # Auto near-duplicate scan (LLM-free): same embedding the
+                # write path already computed. Flagged, never rewritten.
+                cur.execute(
+                    "SELECT id, embedding_json FROM memories "
+                    "WHERE embedding_json IS NOT NULL AND id != %s;",
+                    (mem_id,),
+                )
+                candidates = [
+                    (row[0], row[1] if isinstance(row[1], list) else json.loads(row[1]))
+                    for row in cur.fetchall()
+                ]
+                from .conflicts import find_near_duplicates
+
+                near_dup_flags = find_near_duplicates(vector, candidates)
+                # A declared supersession target is already adjudicated — drop
+                # it from the unadjudicated near-dup flags to avoid double noise.
+                if declared_old is not None:
+                    near_dup_flags = [f for f in near_dup_flags if f["id"] != declared_old]
+                if near_dup_flags:
+                    ids = [f["id"] for f in near_dup_flags]
+                    pg_array = "{" + ",".join(str(i) for i in ids) + "}"
+                    cur.execute(
+                        "UPDATE memories SET related_near_dups = %s::integer[] "
+                        "WHERE id = %s;",
+                        (pg_array, mem_id),
+                    )
+                    for other in ids:
+                        cur.execute(
+                            """
+                            UPDATE memories
+                            SET related_near_dups = (
+                                SELECT array_agg(DISTINCT v)
+                                FROM (
+                                    SELECT UNNEST(
+                                        COALESCE(related_near_dups, '{}'::integer[])
+                                    ) AS v
+                                    UNION
+                                    SELECT %s
+                                ) AS combined
+                            )
+                            WHERE id = %s;
+                            """,
+                            (mem_id, other),
+                        )
+        # The graph is derived from the store — any write invalidates the
+        # cached copy so the next recall rebuilds it fresh.
+        self._store_gen += 1
+        lines = [
+            f"✓ Remembered (id {mem_id})",
+            f"  gate: source={verdict['source']} status={verdict['status']} "
+            f"scope={verdict['scope']} tier={verdict['tier']} veracity={verdict['veracity']}",
+            f"  {embed_line}",
+        ]
+        if verdict["note"]:
+            lines.append(f"  note: {verdict['note']}")
+        if sup_target_missing:
+            lines.append(f"  ? supersedes target #{sup_target_missing} not found — link skipped")
+        else:
+            try:
+                old_id = int(supersedes_arg)
+            except (TypeError, ValueError):
+                old_id = None
+            if old_id:
+                lines.append(
+                    f"  → supersedes #{old_id} (old memory marked superseded_by #{mem_id})"
+                )
+        for f in near_dup_flags:
+            lines.append(
+                f"  ⚠ near-duplicate of #{f['id']} (sim={f['similarity']}) "
+                f"— possible conflict; review and supersede if it replaces it"
+            )
+        return "\n".join(lines)
+
+    def _vector_column_exists(self, cur) -> bool:
+        """True when the optional pgvector column is present on memories."""
+        cur.execute(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_name = 'memories' AND column_name = 'embedding';
+            """
+        )
+        return cur.fetchone() is not None
+
+    def _hnsw_enabled(self) -> bool:
+        """Env override: MNEMOSYNE_HNSW=false forces the exact cosine tier."""
+        return os.getenv("MNEMOSYNE_HNSW", "auto").strip().lower() not in (
+            "false",
+            "off",
+            "0",
+        )
+
+    def ensure_hnsw(self, conn) -> Optional[HnswIndex]:
+        """Build (or return the cached) navigable memory graph from the
+        canonical store.
+
+        Postgres (``memories.embedding_json``) is the source of truth; the
+        HNSW graph is a derived, rebuildable index. Deterministic: same
+        corpus, same insertion order, same graph.
+        """
+        if not self._hnsw_enabled():
+            return None
+        if self._hnsw is not None and self._hnsw_gen == self._store_gen:
+            return self._hnsw
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, embedding_json FROM memories "
+            "WHERE embedding_json IS NOT NULL ORDER BY id;"
+        )
+        items = []
+        for mid, emb in cur.fetchall():
+            vec = emb if isinstance(emb, list) else json.loads(emb)
+            if vec:
+                items.append((mid, vec))
+        if not items:
+            self._hnsw = None
+            self._hnsw_gen = self._store_gen
+            return None
+        index = HnswIndex().build_from(items)
+        self._hnsw = index
+        self._hnsw_gen = self._store_gen
+        logger.info("mnemosyne: HNSW graph built (%s)", index.stats())
+        return index
+
+    def _fetch_docs_by_ids(self, conn, ids: List[int]) -> List[Dict[str, Any]]:
+        if not ids:
+            return []
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT {', '.join(R.MEM_COLS)} FROM memories WHERE id = ANY(%s);",
+            (ids,),
+        )
+        return [dict(zip(R.MEM_COLS, row)) for row in cur.fetchall()]
+
+    def _tool_recall(self, args: Dict[str, Any]) -> str:
+        query = (args.get("query") or "").strip()
+        limit = max(1, min(int(args.get("limit", 5) or 5), 20))
+        vector_indexed = False
+        embed_available = False
+        transcript_hits: List[Dict[str, Any]] = []
+        pair_counts: Dict[Tuple[int, int], int] = {}
+        with self._db.connection() as conn:
+            if query:
+                embed_available = self.embedder.is_available()
+                vector_indexed = embed_available and self._vector_column_exists(
+                    conn.cursor()
+                )
+                hnsw_index = None
+                if embed_available and not vector_indexed:
+                    hnsw_index = self.ensure_hnsw(conn)
+                memories = R.recall_memories(
+                    conn,
+                    query,
+                    embedder=self.embedder if embed_available else None,
+                    limit=limit,
+                    vector_indexed=vector_indexed,
+                    hnsw=hnsw_index,
+                    fetch_docs=(
+                        (lambda ids: self._fetch_docs_by_ids(conn, ids))
+                        if hnsw_index
+                        else None
+                    ),
+                )
+                # Conflict annotations: supersession + near-dup links.
+                def _fetch_mem(mid: int):
+                    cur2 = conn.cursor()
+                    cur2.execute(
+                        "SELECT id, topic, ts FROM memories WHERE id = %s;", (mid,)
+                    )
+                    row = cur2.fetchone()
+                    return {"id": row[0], "topic": row[1], "ts": row[2]} if row else None
+
+                R.annotate_supersession(memories, _fetch_mem)
+                # Phase 5: affective warp — memories aligned with the
+                # agent's current felt state rank higher; contradictory
+                # ones recede. No-op (byte-identical) when PAD is neutral
+                # or MNEMOSYNE_AFFECT=false. Resonance feedback: retrieving
+                # high-resonance memories shifts state slightly (memory
+                # becomes experience) — persisted in pad_state. Prefetch
+                # deliberately stays unbiased (context, not a felt query).
+                if memories:
+                    memories = F.apply_warp(memories, self._pad_state())
+                    if F.enabled():
+                        hits = F.resonance_feedback(self._pad_state(), memories)
+                        if hits:
+                            F.save_pad_state(conn.cursor(), self._pad_state())
+                # Phase 4: activation-based plasticity. One recall that
+                # surfaces multiple memories is a co-activation event — the
+                # pair counters are durable (Postgres) and memory content is
+                # untouched (append-only guarantee unchanged). Prefetch does
+                # NOT reinforce: only explicit tool use strengthens paths.
+                if memories and len(memories) >= 2 and A.enabled():
+                    mem_ids = [m["id"] for m in memories]
+                    A.record_activations(
+                        conn.cursor(), A.coactivation_pairs(mem_ids),
+                        source="recall",
+                    )
+                    pair_counts = A.load_weights(conn.cursor(), mem_ids)
+                # Auto-rehydration: memories store empty → verbatim transcript.
+                if not memories:
+                    transcript_hits = R.recall_transcript_chunks(conn, query)
+            else:
+                memories = []
+            sessions = R.recall_sessions(conn, limit=5)
+
+        out: List[str] = []
+        if memories:
+            out.append(f"--- MEMORIES ({len(memories)}) ---")
+            for m in memories:
+                via = f" via={m['_via']} rrf={m['_rrf_score']}" if "_via" in m else ""
+                out.append(
+                    f"[{m['veracity']}] {m['topic']} "
+                    f"(source={m['source']} status={m['status']} scope={m['scope']}){via}\n"
+                    f"  {m['content'][:500]}"
+                )
+                if m.get("_superseded_by"):
+                    s = m["_superseded_by"]
+                    out.append(
+                        f"  ⚠ SUPERSEDED by #{s['id']} ({s['topic']}, {s['ts']}) — prefer the newer one"
+                    )
+                if m.get("_supersedes"):
+                    s = m["_supersedes"]
+                    out.append(f"  → supersedes #{s['id']} ({s['topic']})")
+                if m.get("_near_dups"):
+                    out.append(
+                        f"  ⚠ possible conflict(s) with: {m['_near_dups']} — unadjudicated"
+                    )
+                # Reinforced co-activation: only shown once a pair has been
+                # co-activated more than once — first co-occurrence is a link
+                # forming, not yet a strengthened path.
+                for o in memories:
+                    if o["id"] == m["id"]:
+                        continue
+                    try:
+                        key = A.normalize_pair(m["id"], o["id"])
+                    except ValueError:
+                        continue
+                    k = pair_counts.get(key, 0)
+                    if k >= 2:
+                        out.append(
+                            f"  ↔ reinforced path with #{o['id']} "
+                            f"({k}× co-activated, w={A.weight(k):.2f})"
+                        )
+        else:
+            out.append("--- MEMORIES ---")
+            out.append("no matches" if query else "(no query given)")
+        if transcript_hits:
+            out.append("--- TRANSCRIPT (verbatim, hash-chained) ---")
+            for t in transcript_hits:
+                out.append(
+                    f"{t['session']} seq={t['seq']} hash={t['hash']}\n  {t['snippet']}"
+                )
+        if sessions:
+            out.append("--- RECENT SESSIONS ---")
+            for s in sessions:
+                out.append(f"{s['hermes_session_id']} — {s['chunk_count']} chunks")
+        return "\n".join(out)
+
+    def _tool_associate(self, args: Dict[str, Any]) -> str:
+        """Associative recall: navigate the memory graph FROM a memory id.
+
+        Deterministic traversal of the navigable memory graph (HNSW) —
+        the reflection/association primitive: 'what is linked to this
+        experience?' No LLM, no similarity threshold guessing — the agent
+        walks stored edges.
+        """
+        raw_mid = args.get("memory_id")
+        limit = max(1, min(int(args.get("limit", 5) or 5), 20))
+        try:
+            mid = int(raw_mid)
+        except (TypeError, ValueError):
+            return f"memory_id must be an integer (got {raw_mid!r})."
+        with self._db.connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id, topic, ts FROM memories WHERE id = %s;", (mid,))
+            row = cur.fetchone()
+            if not row:
+                return f"memory #{mid} not found"
+            index = self.ensure_hnsw(conn)
+            if index is not None and index.size > 1:
+                # Pull more candidates than needed so a reinforced-but-farther
+                # neighbor can outrank a weakly-similar near one (the
+                # strengthened path). Deterministic: same store, same order.
+                cand_limit = min(limit * 3, 60)
+                hits = index.neighbors(mid, layer=0, limit=cand_limit)
+                ids = [nid for _d, nid in hits]
+                docs = self._fetch_docs_by_ids(conn, ids)
+                by_id = {d["id"]: d for d in docs}
+                weights = (
+                    A.load_weights(conn.cursor(), [mid] + ids)
+                    if A.enabled() else {}
+                )
+                scored = []
+                for dist, nid in hits:
+                    sim = 1.0 - dist
+                    try:
+                        k = weights.get(A.normalize_pair(mid, int(nid)), 0)
+                    except ValueError:
+                        k = 0
+                    scored.append((sim + A.beta() * A.weight(k), k, sim, nid))
+                scored.sort(key=lambda t: (-t[0], t[3]))
+                top = scored[:limit]
+                lines = [
+                    f"ASSOCIATES of #{mid} ({row[1]}) — memory graph traversal (HNSW)"
+                ]
+                for _score, k, sim, nid in top:
+                    doc = by_id.get(nid)
+                    if not doc:
+                        continue
+                    tag = (
+                        f"(sim {sim:.3f}, reinforced {k}× w {A.weight(k):.2f})"
+                        if k > 0 else f"(sim {sim:.3f})"
+                    )
+                    lines.append(
+                        f"  • #{nid} {doc['topic']} {tag} "
+                        f"[v{doc['veracity']} {doc['status']}/{doc['source']}]"
+                    )
+                    lines.append(f"    {doc['content'][:300]}")
+                # Walking a path IS activation: the agent used these
+                # associations, so they get stronger (Hebbian).
+                if A.enabled():
+                    A.record_activations(
+                        conn.cursor(),
+                        [(mid, int(nid)) for _s, _k, _sim, nid in top
+                         if int(nid) != mid],
+                        source="associate",
+                    )
+                lines.append(
+                    "  (deterministic graph edges — the associative links "
+                    "between stored experiences; co-use reinforces paths)"
+                )
+                return "\n".join(lines)
+            # No graph (no embeddings yet, or HNSW disabled): exact
+            # brute-force nearest over all stored vectors (deterministic).
+            cur.execute(
+                "SELECT id, embedding_json FROM memories "
+                "WHERE embedding_json IS NOT NULL;"
+            )
+            from .embeddings import cosine_similarity
+
+            allv = [
+                (oid, e if isinstance(e, list) else json.loads(e))
+                for oid, e in cur.fetchall()
+            ]
+            mine = [v for oid, v in allv if oid == mid]
+            others = [(oid, v) for oid, v in allv if oid != mid and v]
+            if not mine or not others:
+                return (
+                    f"memory #{mid} has no embedding (or no other embeddings) — "
+                    f"nothing to traverse"
+                )
+            sims = sorted(
+                ((1.0 - cosine_similarity(mine[0], v), oid) for oid, v in others),
+                key=lambda t: (t[0], t[1]),
+            )
+            # Same fusion as the graph path: reinforced paths can outrank
+            # weakly-similar fresh hits.
+            weights = (
+                A.load_weights(conn.cursor(), [mid] + [oid for oid, _ in others])
+                if A.enabled() else {}
+            )
+            scored = []
+            for d, oid in sims:
+                sim = 1.0 - d
+                try:
+                    k = weights.get(A.normalize_pair(mid, int(oid)), 0)
+                except ValueError:
+                    k = 0
+                scored.append((sim + A.beta() * A.weight(k), k, sim, oid))
+            scored.sort(key=lambda t: (-t[0], t[3]))
+            top = scored[:limit]
+            docs = self._fetch_docs_by_ids(conn, [oid for _s, _k, _sim, oid in top])
+            by_id = {d["id"]: d for d in docs}
+            if A.enabled():
+                A.record_activations(
+                    conn.cursor(),
+                    [(mid, int(oid)) for _s, _k, _sim, oid in top
+                     if int(oid) != mid],
+                    source="associate",
+                )
+            lines = [
+                f"ASSOCIATES of #{mid} ({row[1]}) — exact nearest "
+                f"(brute-force; graph unavailable)"
+            ]
+            for _score, k, sim, oid in top:
+                doc = by_id.get(oid)
+                if not doc:
+                    continue
+                tag = (
+                    f"(sim {sim:.3f}, reinforced {k}× w {A.weight(k):.2f})"
+                    if k > 0 else f"(sim {sim:.3f})"
+                )
+                lines.append(
+                    f"  • #{oid} {doc['topic']} {tag} "
+                    f"[v{doc['veracity']} {doc['status']}/{doc['source']}]"
+                )
+                lines.append(f"    {doc['content'][:300]}")
+            return "\n".join(lines)
+
+    def _tool_state(self) -> str:
+        with self._db.connection() as conn:
+            summary = R.state_summary(conn)
+            try:
+                self.ensure_hnsw(conn)
+            except Exception:
+                pass  # graph stats are informational only
+            assoc_total = 0
+            assoc_top: List[Dict[str, Any]] = []
+            try:
+                cur3 = conn.cursor()
+                cur3.execute("SELECT COUNT(*) FROM associations;")
+                assoc_total = cur3.fetchone()[0]
+                if assoc_total:
+                    assoc_top = A.top_associations(cur3, limit=3)
+            except Exception:
+                pass  # table absent on very old DBs until next migrate
+        counts = summary["counts"]
+        chain = summary["hash_chain"]
+        lines = [
+            f"MNEMOSYNE STATE (provider={self.name})",
+            f"  memories: {counts['memories']} | sessions: {counts['sessions']} | "
+            f"chunks: {counts['chunks']} | affects: {counts['affects']}",
+            f"  hash chain: {chain['sessions_ok']} ok / {chain['sessions_failed']} failed",
+            f"  embedded memories: {counts.get('memories_embedded', 0)}/{counts['memories']}",
+        ]
+        pad = self._pad or F.default_pad()
+        lines.append(
+            f"  affective state (PAD): valence={pad['valence']:.1f} "
+            f"arousal={pad['arousal']:.1f} dominance={pad['dominance']:.1f} "
+            f"(emergent: {F.emergent_emotion(pad)})"
+        )
+        if self._hnsw is not None:
+            st = self._hnsw.stats()
+            lines.append(
+                f"  memory graph (HNSW): {st['nodes']} nodes / {st['edges']} edges / "
+                f"{st['max_layer']} layer(s) — navigable, deterministic"
+            )
+        lines.append(
+            f"  reinforced paths: {assoc_total} association pair(s) "
+            f"(activation-based plasticity, LLM-free)"
+        )
+        for t in assoc_top:
+            lines.append(
+                f"    #{t['a']} ↔ #{t['b']} — {t['activations']}× co-activated "
+                f"(last via {t['last_source']})"
+            )
+        for f in chain["failures"]:
+            lines.append(f"    ✗ {f['hermes_session_id']}: {f['reason']}")
+        lines.append("  integrity: " + ("VERIFIED" if chain["ok"] else "BROKEN — investigate"))
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # Affective state (PAD) — Phase 5, ported from Lilith's plugin
+    # ------------------------------------------------------------------
+    def _pad_state(self) -> Dict[str, float]:
+        """Current PAD dict; defaults to neutral on first use."""
+        if self._pad is None:
+            self._pad = F.default_pad()
+        return self._pad
+
+    def _tool_affect(self, args: Dict[str, Any]) -> str:
+        """Record an affect observation and shift PAD state (durable).
+
+        Gate philosophy: the system proposes, the agent decides — explicit
+        deltas always apply; the keyword heuristic is the auto fallback
+        (Lilith's _update_emotional_state) and is the part that
+        MNEMOSYNE_AFFECT=false disables.
+        """
+        label = (args.get("label") or "").strip()
+        if not label:
+            return "mnemosyne_affect requires 'label' (what was felt / triggered it)."
+        kind = (args.get("kind") or "observation").strip()
+        note = (args.get("note") or "").strip()
+        try:
+            intensity = float(args.get("intensity") or 1.0)
+        except (TypeError, ValueError):
+            intensity = 1.0
+        pad_deltas = args.get("pad_deltas") or {}
+        if not isinstance(pad_deltas, dict):
+            pad_deltas = {}
+        stress = args.get("stress")
+        focus = args.get("focus")
+        pad = self._pad_state()
+        # Auto-detect (keyword heuristic) only when the agent gave no
+        # explicit state and auto mechanisms are enabled.
+        auto = not pad_deltas and stress is None and focus is None and F.enabled()
+        dv = da = 0.0
+        with self._db.connection() as conn:
+            cur = conn.cursor()
+            if auto:
+                dv, da = F.keyword_delta(f"{label} {note}".strip())
+            F.apply_deltas(
+                pad,
+                deltas=pad_deltas or None,
+                stress=stress,
+                focus=focus,
+                dv=dv,
+                da=da,
+            )
+            aid = F.record_affect(cur, kind, label, intensity, note)
+            F.save_pad_state(cur, pad)
+        lines = [
+            f"✓ affect recorded (affects id {aid}) — kind={kind} intensity={intensity:.2f}",
+            (
+                f"  PAD → valence={pad['valence']:.1f} "
+                f"arousal={pad['arousal']:.1f} dominance={pad['dominance']:.1f}"
+            ),
+            f"  stress={pad['stress']:.1f} focus={pad['focus']:.1f} — emergent: {F.emergent_emotion(pad)}",
+        ]
+        if auto:
+            lines.append(f"  (auto-detect heuristic from text: dv={dv:+.1f} da={da:+.1f})")
+        if not F.enabled():
+            lines.append("  (auto mechanisms off via MNEMOSYNE_AFFECT=false — only explicit shifts applied)")
+        return "\n".join(lines)
+
+    def _tool_emotion(self) -> str:
+        """Report current affective state + recent affect observations."""
+        pad = self._pad_state()
+        lines = [
+            f"MNEMOSYNE AFFECT STATE — emergent: {F.emergent_emotion(pad)}",
+            (
+                f"  valence={pad['valence']:.1f} arousal={pad['arousal']:.1f} "
+                f"dominance={pad['dominance']:.1f}"
+            ),
+            f"  stress={pad['stress']:.1f} focus={pad['focus']:.1f}",
+        ]
+        if F.is_neutral(pad):
+            lines.append("  (neutral — recall is currently unbiased)")
+        recent: List[Dict[str, Any]] = []
+        try:
+            with self._db.connection() as conn:
+                recent = F.recent_affects(conn.cursor(), limit=3)
+        except Exception:
+            pass  # DB unavailable — state itself is still reported
+        if recent:
+            lines.append("  recent affects:")
+            for r in recent:
+                lines.append(
+                    f"    {r['ts']} {r['kind']} \"{r['label']}\" intensity={r['intensity']:.2f}"
+                )
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # Recall / prefetch
+    # ------------------------------------------------------------------
+    def prefetch(self, query: str, *, session_id: str = "") -> Optional[str]:
+        """Deterministic recall before an API call; None when nothing matches."""
+        if not self._db:
+            self._db = Database(Config.from_env())
+        try:
+            with self._db.connection() as conn:
+                embed_available = self.embedder.is_available()
+                vector_indexed = (
+                    embed_available and self._vector_column_exists(conn.cursor())
+                )
+                hnsw_index = None
+                if embed_available and not vector_indexed:
+                    hnsw_index = self.ensure_hnsw(conn)
+                memories = R.recall_memories(
+                    conn,
+                    query,
+                    embedder=self.embedder if embed_available else None,
+                    limit=3,
+                    vector_indexed=vector_indexed,
+                    hnsw=hnsw_index,
+                    fetch_docs=(
+                        (lambda ids: self._fetch_docs_by_ids(conn, ids))
+                        if hnsw_index
+                        else None
+                    ),
+                )
+                conflicts = R.conflict_report(conn, limit=5)
+        except Exception as e:
+            logger.debug("mnemosyne prefetch unavailable: %s", e)
+            return None
+        lines: List[str] = []
+        if memories:
+            lines.append(f"MNEMOSYNE RECALL for: {query[:80]}")
+            for m in memories:
+                lines.append(
+                    f"  • {m['topic']} [v{m['veracity']} {m['status']}/{m['source']}]: "
+                    f"{m['content'][:300]}"
+                )
+        if conflicts:
+            # Auto-pull: the agent should know which memories are in flux.
+            lines.append("MNEMOSYNE OPEN CONFLICTS (resolve before relying on these):")
+            for c in conflicts:
+                if c["type"] == "superseded":
+                    lines.append(
+                        f"  • #{c['old_id']} superseded by #{c['new_id']} ({c['new_topic']})"
+                    )
+                else:
+                    lines.append(
+                        f"  • #{c['old_id']} / #{c['new_id']} near-duplicate — unadjudicated"
+                    )
+        return "\n".join(lines) if lines else None
+
+    def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
+        """Background recall pre-warm. Phase 2: local embedding warm-up."""
+        return None
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+    def sync_turn(
+        self,
+        user: str,
+        assistant: str,
+        *,
+        session_id: str = "",
+        messages: Optional[list] = None,
+    ) -> None:
+        """Persist a completed turn as hash-chained chunks."""
+        sid = session_id or self._session_id
+        if not sid:
+            return
+        transcript = f"User:\n{user}\n\nAssistant:\n{assistant}"
+        try:
+            with self._db.connection() as conn:
+                self._append_transcript(conn, sid, transcript, kind="turn-sync")
+        except Exception as e:
+            logger.warning("mnemosyne: sync_turn failed: %s", e)
+
+    def on_pre_compress(
+        self, messages: Optional[list] = None, *, require_checkpoint: bool = False
+    ) -> str:
+        """Checkpoint the full transcript BEFORE Hermes-LCM compresses it.
+
+        LCM is the lossy context compressor; Mnemosyne keeps the lossless
+        archive. This is the contract boundary.
+        """
+        sid = self._session_id or "pre-compress"
+        parts: List[str] = []
+        for msg in messages or []:
+            role = str(msg.get("role", "unknown")).upper()
+            content = msg.get("content", "")
+            if content and content.strip():
+                parts.append(f"{role}:\n{content}")
+        transcript = "\n\n".join(parts)
+        if not transcript:
+            return "nothing to checkpoint"
+        with self._db.connection() as conn:
+            n = self._append_transcript(conn, sid, transcript, kind="pre-compress")
+        return f"checkpointed {n} chunks (pre-compress)"
+
+    def on_session_end(self, messages: Optional[list] = None) -> None:
+        """Final flush: if messages are provided, checkpoint them too."""
+        if messages:
+            try:
+                self.on_pre_compress(messages)
+            except Exception as e:
+                logger.warning("mnemosyne: on_session_end flush failed: %s", e)
+
+    def shutdown(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+        self._conn = None
+
+    # ------------------------------------------------------------------
+    # Config (`hermes memory setup`)
+    # ------------------------------------------------------------------
+    def get_config_schema(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "key": "db_host",
+                "name": "db_host",
+                "type": "string",
+                "default": "localhost",
+                "description": "PostgreSQL host for memory storage",
+            },
+            {
+                "key": "db_port",
+                "name": "db_port",
+                "type": "integer",
+                "default": 5432,
+                "description": "PostgreSQL port",
+            },
+            {
+                "key": "db_name",
+                "name": "db_name",
+                "type": "string",
+                "default": "mnemosyne",
+                "description": "PostgreSQL database name",
+            },
+            {
+                "key": "db_user",
+                "name": "db_user",
+                "type": "string",
+                "default": "postgres",
+                "description": "PostgreSQL username",
+            },
+        ]
+
+    def save_config(self, values: Dict[str, Any], hermes_home: str) -> None:
+        path = f"{hermes_home}/mnemosyne_config.json"
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(values, f, indent=2)
+        except Exception as e:
+            logger.warning("mnemosyne: config save failed: %s", e)
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+    def _append_transcript(
+        self, conn, hermes_session_id: str, transcript: str, kind: str = "turn-sync"
+    ) -> int:
+        """Upsert session, split into chunks, extend the hash chain."""
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO sessions (hermes_session_id, raw_transcript)
+            VALUES (%s, %s::jsonb)
+            ON CONFLICT (hermes_session_id)
+            DO UPDATE SET raw_transcript = EXCLUDED.raw_transcript
+            RETURNING id;
+            """,
+            (hermes_session_id, json.dumps({"kind": kind})),
+        )
+        sid = cur.fetchone()[0]
+
+        max_tokens = self._db.config.chunk_max_tokens if self._db else 8192
+        chunks = split_into_chunks(transcript, max_tokens=max_tokens)
+        if not chunks:
+            return 0
+
+        cur.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM chunks WHERE session_id = %s;",
+            (sid,),
+        )
+        seq_start = cur.fetchone()[0] + 1
+
+        # Continue the chain from the session's last chunk (None only for
+        # the session's first chunk ever).
+        cur.execute(
+            "SELECT hash FROM chunks WHERE session_id = %s ORDER BY seq DESC LIMIT 1;",
+            (sid,),
+        )
+        last = cur.fetchone()
+        prev_hash = last[0] if last else None
+
+        rows = []
+        for i, c in enumerate(chunks):
+            from .chunking import rough_token_count, sha256
+
+            chash = sha256(c)
+            rows.append(
+                (sid, seq_start + i, 0, rough_token_count(c), chash, c, prev_hash)
+            )
+            prev_hash = chash
+
+        from psycopg2.extras import execute_values
+
+        execute_values(
+            cur,
+            """
+            INSERT INTO chunks
+                (session_id, seq, token_start, token_end, hash, content, prev_hash)
+            VALUES %s;
+            """,
+            rows,
+            template="(%s, %s, %s, %s, %s, %s, %s)",
+        )
+
+        cur.execute(
+            "UPDATE sessions SET chunk_count = chunk_count + %s WHERE id = %s;",
+            (len(rows), sid),
+        )
+        return len(rows)
+
+
+__all__ = ["MnemosyneProvider"]

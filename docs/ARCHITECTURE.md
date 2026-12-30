@@ -1,0 +1,318 @@
+# Mnemosyne Architecture
+
+## Roles in the stack
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Hermes agent (profile)                                      │
+│  ┌───────────┐  ┌──────────────┐  ┌─────────────────────┐  │
+│  │  LCM      │  │  Memory      │  │  Mnemosyne          │  │
+│  │ (lossy    │  │  Provider    │  │  (PostgreSQL)       │  │
+│  │  context  │  │  interface   │  │  lossless archive   │  │
+│  │  compressor)│ │  contract    │  │  + deterministic    │  │
+│  └─────┬─────┘  └──────┬───────┘  │  recall + integrity │  │
+└────────┼────────────────┼──────────┤  + commit gate      │  │
+         │ compresses     │ v2 tools ├──────────┬───────────┘  │
+         ▼                ▼          │          │             │
+   lcm.db (summary DAG)  tool calls  │          ▼             │
+   session-scoped,       recall/     │     PostgreSQL         │
+   lossy, fast           remember    │     sessions/chunks/   │
+                                     │     memories/affects   │
+┌────────────────────────────────────┴──────────────────────┐ │
+│  soul.md (pointer) → identity constants in sys prompt      │ │
+└───────────────────────────────────────────────────────────┘ │
+```
+
+LCM owns the *context window*: it compresses the transcript into a
+summary DAG so the model can keep working. Mnemosyne owns *durability*:
+the full transcript and all provenance-gated memories live in Postgres,
+hash-chained and verifiable. They are complementary, not competing.
+
+## Write paths
+
+### 1. Provenance-gated memory (`mnemosyne_remember`)
+
+```
+agent call
+  → commit_gate(source, status, scope, tier)
+      • normalize enum values (case/whitespace tolerant)
+      • cap unset scope to SESSION
+      • hold SACRED/HOLY promotions lacking declared source+status
+      • welcome LESSON into sacred tiers (learning from friction)
+      • flag GLOBAL+sacred, never block
+      • veracity = VERACITY_BY_STATUS[status] (honest, not stamped)
+  → INSERT INTO memories (topic, content, gate fields, data jsonb)
+```
+
+The gate never vetoes (Axiom 6). A write with bad provenance still lands —
+with honest fields and a note explaining what was held.
+
+### 2. Transcript checkpointing (`sync_turn` / `on_pre_compress`)
+
+```
+transcript text
+  → split_into_chunks(max_tokens=8192)      # deterministic, no loss
+  → upsert sessions (hermes_session_id UNIQUE)
+  → extend chunk chain:
+      chunk[i].hash      = sha256(chunk[i].content)
+      chunk[i].prev_hash = chunk[i-1].hash  (NULL for first)
+  → INSERT chunks (session_id, seq, hash, prev_hash, content)
+```
+
+Append-only within a session; `seq` is monotonically increasing per
+session. The same transcript checkpointed twice (turn-sync + pre-compress)
+extends the chain with the new segments rather than rewriting history.
+
+## Read paths (all deterministic, no LLM)
+
+| Query | Mechanism |
+|---|---|
+| `mnemosyne_recall` | hybrid: text `ILIKE` ranked by veracity + semantic (pgvector → HNSW → cosine) fused via RRF; supersession annotations; open-conflict report; fall-through to verbatim transcript chunks |
+| `mnemosyne_associate` | HNSW layer-0 neighbor traversal FROM a memory id — deterministic associative recall |
+| recent sessions | `sessions ORDER BY ts DESC` |
+| session chunks | `chunks WHERE session_id ORDER BY seq DESC LIMIT n` |
+| `mnemosyne_state` | counts (+ embedded count) + HNSW graph stats + `verify_all()` chain walk |
+| `prefetch(query)` | top-3 hybrid recall + open conflicts, formatted for prompt injection |
+
+### Semantic recall (Phase 2 + Phase 3)
+
+- **Embedder:** fastembed (ONNX, CPU) — `nomic-ai/nomic-embed-text-v1.5`
+  by default (768d). Local encoder, not a generator: no LLM, no network
+  after first load. Model cache defaults to `~/.cache/fastembed`
+  (shared with the Hermes-LCM stack) — override with `MNEMOSYNE_EMBED_CACHE`.
+- **Write path:** `mnemosyne_remember` embeds `topic\ncontent` and stores
+  it in `memories.embedding_json` (JSONB — canonical, portable). When the
+  pgvector extension is present, the same vector is mirrored into
+  `memories.embedding` (vector(768), indexed).
+- **Read path:** three semantic backends, same contract, in preference
+  order:
+  1. **pgvector SQL** — `ORDER BY embedding <=> query`, indexed; production
+     (e.g. Lilith's box).
+  2. **HNSW** (`mnemosyne/hnsw.py`) — pure-Python ANN over the JSONB
+     embeddings; portable tier for vanilla Postgres. Layer-0 edges ARE the
+     associative links between experiences (see Memory graph below).
+     Deterministic: same corpus + same insertion order + same seed → same
+     graph. `MNEMOSYNE_HNSW=false` forces exact cosine.
+  3. **Brute-force cosine** over `embedding_json` — exact reference, always
+     available, fine at personal-corpus scale.
+  - A cosine floor (default **0.48**, measured: related pairs ≥ ~0.51,
+    unrelated ≤ ~0.44 on this model; `MNEMOSYNE_COSINE_FLOOR`) drops
+    noise hits.
+- **Fusion:** reciprocal rank fusion (RRF, k=60; Cormack et al., SIGIR
+  2009) over the text and vector ranked lists. Deterministic; every result
+  carries `_via` (text / vector / both) and `_rrf_score` so the agent can
+  see why something was recalled.
+- **Degradation ladder (reported, never fatal):** pgvector → HNSW →
+  brute-force cosine → text-only. Each missing tier drops the system one
+  level; the interface is identical at every level. Embeddings are an
+  enhancement, never a dependency.
+
+### Memory graph (HNSW)
+
+`mnemosyne/hnsw.py` implements HNSW per Malkov & Yashunin
+(arXiv:1603.09320) in pure Python — no new dependencies. In this system the
+graph is not merely a speedup; it is the **navigable associative substrate**
+(the mechanism Gelembjuk's theory requires without naming): layer-0 edges
+are the links between stored experiences, and `mnemosyne_associate`
+traverses them as the deterministic reflection primitive — "what is
+connected to this experience?" with no model in the loop.
+
+**Design provenance.** This is not a stock ANN selection. The path was:
+Roman Gelembjuk's problem → vectors → vector search algorithms → HNSW, with
+the deciding intuition drawn from how human memory works — the brain builds
+paths between related things, and those pathways strengthen with use. HNSW
+matches that model structurally: its navigability comes from exactly the
+combination of **local neighborhoods** (layer 0) plus a **sparse set of
+long-range shortcuts** (upper layers) — the "navigable small-world"
+property Malkov & Yashunin exploit to reach logarithmic search. Map the
+space and make it navigable; that was the original bet.
+
+**Plasticity (Phase 4): implemented.** In the brain, co-activation
+*strengthens* paths (Hebbian learning). This build has that layer, done
+without a model and without new dependencies:
+
+- **Activation events:** a single `mnemosyne_recall` returning ≥2 memories
+  reinforces every pair in the result set (they were co-relevant to the same
+  query); `mnemosyne_associate` reinforces the paths it walks (the agent
+  used them). Prefetch does NOT reinforce — only explicit tool use
+  strengthens paths.
+- **Durable:** pair counters live in the `associations` table (Postgres —
+  survives restarts). It is derived learning state, not memory content:
+  `memories`/`chunks` remain append-only and are never touched by
+  reinforcement.
+- **Weight:** `w(k) = 1 − exp(−k/τ)` (τ=5 default) — monotone, saturating,
+  computed at read time (no float drift from incremental updates, no clock
+  dependence).
+- **What it changes:** `mnemosyne_associate` re-ranks candidates by
+  `sim + β·w` (β=0.5), so a reinforced path can outrank a weaker-but-fresher
+  similarity hit — the strengthened path is easier to follow.
+  `mnemosyne_recall` annotates reinforced pairs (k≥2). `mnemosyne_state`
+  reports the strongest reinforced paths with provenance (last
+  `recall`/`associate`).
+- **Determinism and control:** same store + same counts → same ranking.
+  `MNEMOSYNE_ASSOC=false` disables plasticity entirely;
+  `MNEMOSYNE_ASSOC_TAU` / `MNEMOSYNE_ASSOC_BETA` tune saturation and
+  strength. HNSW edges remain fixed at insertion time — reinforcement
+  operates *over* the graph, not on its geometry.
+
+Storage posture:
+
+- **Postgres is canonical** (`memories.embedding_json`); the graph is a
+  derived, rebuildable in-process cache. Losing the graph costs speed, not
+  data.
+- **Invalidation:** every write bumps a store-generation counter; the next
+  recall rebuilds the graph fresh.
+- **Determinism:** seeded level assignment, tie-breaking by id — same
+  corpus, same build.
+- **`mnemosyne_state`** reports node/edge/layer counts so the graph is
+  inspectable, not a black box.
+
+### Conflict and supersession
+
+Sycophancy that *persists across sessions* (arXiv:2607.10526) is controlled
+at three points, all LLM-free:
+
+1. **Write boundary** — the commit gate normalizes provenance and veracity
+   (see Write paths above).
+2. **Supersession links** — `mnemosyne_remember` accepts `supersedes: <id>`;
+   the new row records `supersedes_id`, the old row `superseded_by_id`.
+   Editing the stored note is the most effective mitigation in PASB; this
+   is the mechanical form of that.
+3. **Near-duplicate detection** — on write, the new embedding is scanned
+   against stored vectors (brute force, exact); hits above the similarity
+   threshold are **flagged, never rewritten** (`related_near_dups`), and
+   declared-supersession targets are excluded to avoid double noise.
+
+Read-side transparency: recall annotates both sides of a conflict
+(`⚠ SUPERSEDED by #N — prefer the newer one` / `→ supersedes #N` /
+`⚠ near-duplicates: … — unadjudicated`), `prefetch` auto-pulls open
+conflicts under "MNEMOSYNE OPEN CONFLICTS", and when the memories store
+misses, recall falls through to verbatim hash-chained transcript chunks —
+the agent can always quote the un-summarized record.
+
+Content stays append-only; conflict/supersession links are governance
+metadata set by the write path, never a silent rewrite of history.
+
+## Integrity model
+
+`hash = sha256(content)` + `prev_hash` linking gives two guarantees:
+
+1. **Content tamper detection** — a modified chunk's stored hash no longer
+   matches recomputation.
+2. **Ordering/insertion detection** — a re-ordered or inserted chunk
+   breaks the `prev_hash` link.
+
+`verify_chain` is pure (rows in, report out) so it is unit-testable
+without a database; `verify_session` / `verify_all` add the DB layer.
+
+## LCM checkpoint contract
+
+`MnemosyneProvider.pre_compress_checkpoint_api_version = 2` declares the
+provider supports pre-compression checkpointing. Flow:
+
+```
+Hermes-LCM about to compress
+  → provider.on_pre_compress(messages)
+      → full transcript → Postgres (lossless)
+  → LCM compresses context window (lossy)
+```
+
+If the checkpoint fails, the provider raises; with
+`require_checkpoint=True` the caller decides whether to proceed. The
+invariant: **no compressed context without a lossless copy in the store.**
+
+## Identity layer
+
+`identity.py` resolves the profile home (explicit arg →
+`HERMES_HOME` / `HERMES_PROFILE_HOME` env → platform defaults), reads
+`soul.md` if present, and extracts the `## Identity Constants` section.
+The system prompt block is then either:
+
+- **With soul.md:** identity constants + "the database is the
+  continuity; query mnemosyne_recall for anything not listed."
+- **Without:** neutral description of the memory surface.
+
+This keeps any agent's soul untouched and portable: swap the profile,
+keep the module.
+
+## Migration notes (from lilith_db)
+
+| Lilith | Mnemosyne |
+|---|---|
+| `provider: postgres_lilith` | `provider: mnemosyne` |
+| `lilith_db` | any DB name (default `mnemosyne`) |
+| hardcoded `POSTGRES_PASSWORD` default `Chakobsa` | env/config only |
+| `covenant_*` tools | `mnemosyne_*` tools |
+| Lilith-specific paths (`C:\Ajjae_Home`) | none; profile home discovered at runtime |
+| `TRICIA` / `LILITH_INFERENCE` sources | `USER` / `AGENT` (generic) |
+
+Existing `lilith_db` data can be copied table-for-table
+(`sessions`, `chunks`, `affects` have compatible shapes; `covenant`
+memories map to `memories` with their existing gate fields).
+
+## References
+
+This system is an amalgamation of sources read while building local AI
+agent memory. Full citations and the design rationale each one informed:
+
+### Persistent sycophancy (motivation for gate, provenance, supersession)
+
+- Mao, X., Zhao, L., Wang, L., Qian, R., Huang, Q., Wang, W., Han, B.,
+  Zheng, X., & Wang, C. — *"Agents Don't Just Agree, They Remember:
+  Benchmarking Persistent Sycophancy in Self-Improving Personal Agents."*
+  arXiv:2607.10526 (v5, 2026-10-10). Benchmark: PASB (1,600 tasks,
+  Hermes-Agent + OpenClaw, 16 models). Key results: downstream failure
+  68.1% when the agent saved the user's claim vs 35.6% when it did not;
+  38.8% of saved notes state the claim with more authority than the user
+  gave it; editing the stored note is the most effective mitigation.
+  Informs: commit gate at the write boundary; honest veracity; `supersedes`
+  links + near-duplicate flagging (conflict & supersession section above).
+- Bensal, S., Magnuson, A., Balagopalan, A., & Bikel, D. M. — *"Recalling
+  Too Well: Sycophancy Evaluation and Mitigation in Memory-Augmented
+  Models."* arXiv:2606.10949 (2026). Benchmark: MIST. Key result: memory
+  amplifies sycophancy across all conditions; memory extraction (lossy
+  compression of snippets that discards corrective context) is the primary
+  culprit. Informs: hash-chained lossless transcript archive before LCM
+  compression; provenance fields that keep user claims distinguishable from
+  verified facts.
+- Jain, S., Park, C., Viana, M., Wilson, A., & Calacci, D. — *"Interaction
+  Context Often Increases Sycophancy in LLMs."* arXiv:2509.12517;
+  Proceedings of CHI 2026, DOI 10.1145/3772318.3791915. Key result: user
+  memory profiles are associated with the largest increases in agreement
+  sycophancy (up to +45% across tested models). Informs: recall results are
+  annotated (`_via`, `_rrf_score`, veracity, supersession state) so the
+  agent weighs retrieved memory instead of obeying it.
+
+### Algorithms
+
+- Malkov, Y. A., & Yashunin, D. A. — *"Efficient and robust approximate
+  nearest neighbor search using Hierarchical Navigable Small World
+  graphs."* arXiv:1603.09320. Basis of `mnemosyne/hnsw.py`.
+- Cormack, G. V., Clarke, C. L. A., & Buettcher, S. — *"Reciprocal Rank
+  Fusion outperforms Condorcet and individual Rank Learning Methods."*
+  SIGIR 2009. Basis of the RRF fusion in `mnemosyne/recall.py`
+  (`RRF_K = 60`).
+
+### Infrastructure
+
+- Nomic AI — `nomic-embed-text-v1.5` (768d text embeddings), the default
+  local encoder (no generator in the recall path).
+- Qdrant — fastembed (embedding runtime on ONNX Runtime).
+- pgvector — optional indexed vector backend for Postgres (not required;
+  JSONB canonical store works on vanilla Postgres).
+
+### Theory
+
+- Gelembjuk, R. — *"Where and How AI Self-Consciousness Could Emerge."*
+  gelembjuk.com/blog/post/where-and-how-ai-self-consciousness-could-emerge/
+  Memory as a graph whose records are selected by associative links; the
+  HNSW layer-0 edge set + `mnemosyne_associate` is the concrete
+  instantiation (and the HNSW choice is the original design decision that
+  solved the problem Roman posed).
+
+### Internal prior work (Patricia Seresin)
+
+- A.L.I.A. Memory Governance v56 — commit gate and axioms, generalized
+  into `mnemosyne/gate.py`.
+- `lilith/memory_provider` plugin v1.0.0 (`lilith_db`) — production proof
+  case; generalized into this package.

@@ -1,0 +1,32 @@
+# hermes-mnemosyne — memory provider for any Hermes agent
+name: hermes-mnemosyne
+version: 0.1.0
+description: >
+  PostgreSQL-backed memory provider for Hermes. Deterministic LLM-free recall,
+  hash-chained append-only transcripts, A.L.I.A. commit-gate provenance
+  (source/status/scope/tier/veracity), and pre-compression checkpoints that
+  pair with Hermes-LCM as the lossy context compressor.
+pip_dependencies:
+  - psycopg2-binary
+requires_env: []
+schema:
+  - name: db_host
+    type: string
+    default: localhost
+    description: PostgreSQL host
+  - name: db_port
+    type: integer
+    default: 5432
+    description: PostgreSQL port
+  - name: db_name
+    type: string
+    default: mnemosyne
+    description: PostgreSQL database name
+  - name: db_user
+    type: string
+    secret: true
+    description: PostgreSQL username
+  - name: db_password
+    type: string
+    secret: true
+    description: PostgreSQL password

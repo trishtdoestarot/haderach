@@ -1,0 +1,120 @@
+-- Mnemosyne canonical schema.
+-- Idempotent: safe to re-run. Self-migration adds columns on first connect
+-- (see db.py), mirroring the A.L.I.A. "schema self-adds on first connect"
+-- behavior.
+--
+-- The vector column is NOT in this DDL on purpose: pgvector may not be
+-- installed. db.self_migrate() adds `memories.embedding vector(768)` only
+-- when the extension is available, so the base schema works on vanilla
+-- PostgreSQL.
+
+-- Affects: emotional/relational state records (optional "life layer").
+CREATE TABLE IF NOT EXISTS affects (
+    id SERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    intensity NUMERIC(4, 3) NOT NULL DEFAULT 1.000,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+-- Sessions: one row per Hermes session (upserted by hermes_session_id).
+CREATE TABLE IF NOT EXISTS sessions (
+    id SERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+    hermes_session_id TEXT NOT NULL UNIQUE,
+    raw_transcript JSONB,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    hash TEXT
+);
+
+-- Chunks: append-only, hash-chained transcript segments.
+-- hash = sha256(content); prev_hash = prior chunk's hash (NULL for first).
+CREATE TABLE IF NOT EXISTS chunks (
+    id SERIAL PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    token_start INTEGER NOT NULL DEFAULT 0,
+    token_end INTEGER NOT NULL DEFAULT 0,
+    hash TEXT NOT NULL,
+    prev_hash TEXT,
+    content TEXT NOT NULL,
+    UNIQUE (session_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_session_seq ON chunks (session_id, seq);
+
+-- Memories: provenance-gated durable facts (the commit-gated write path).
+-- source/status/scope/tier/veracity are normalized by mnemosyne.gate.
+-- embedding_json = canonical local embedding (JSONB, portable, Phase 2).
+CREATE TABLE IF NOT EXISTS memories (
+    id SERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+    topic TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'UNKNOWN',
+    status TEXT NOT NULL DEFAULT 'UNCERTAIN',
+    scope TEXT NOT NULL DEFAULT 'SESSION',
+    tier TEXT NOT NULL DEFAULT 'PERSISTENT',
+    veracity INTEGER NOT NULL DEFAULT 50,
+    gate_note TEXT NOT NULL DEFAULT '',
+    data JSONB NOT NULL DEFAULT '{}'::jsonb,
+    embedding_json JSONB,
+    -- Conflict / supersession links (Phase 3). Governance metadata:
+    -- content is append-only; these links are set by the write path.
+    supersedes_id INTEGER REFERENCES memories(id),
+    superseded_by_id INTEGER REFERENCES memories(id),
+    related_near_dups INTEGER[] DEFAULT '{}'::integer[]
+);
+
+CREATE INDEX IF NOT EXISTS idx_memories_topic ON memories (topic);
+CREATE INDEX IF NOT EXISTS idx_memories_ts ON memories (ts DESC);
+
+-- Associations: activation-based reinforcement (Phase 4). Derived learning
+-- state — NOT memory content: memories/chunks remain append-only and this
+-- table is a durable counter over undirected memory pairs (a < b, one row
+-- per pair). Reinforcement happens on recall co-activation and graph
+-- traversal; it never rewrites stored content.
+CREATE TABLE IF NOT EXISTS associations (
+    a INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    b INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    activations INTEGER NOT NULL DEFAULT 1,
+    first_activated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_activated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_source TEXT NOT NULL DEFAULT 'recall',
+    PRIMARY KEY (a, b)
+);
+
+-- PAD state: durable affective state (Phase 5, ported from Lilith's
+-- plugin — hers was in-memory only, lost on restart). Single row (id=1):
+-- valence/arousal/dominance on 0-100 (Russell 1980 circumplex), plus
+-- stress/focus and the derived emergent-emotion label. Derived state, not
+-- memory content: the append-only guarantee over memories/chunks is
+-- untouched.
+CREATE TABLE IF NOT EXISTS pad_state (
+    id INTEGER PRIMARY KEY,
+    valence NUMERIC(5, 2) NOT NULL DEFAULT 50,
+    arousal NUMERIC(5, 2) NOT NULL DEFAULT 50,
+    dominance NUMERIC(5, 2) NOT NULL DEFAULT 50,
+    stress NUMERIC(5, 2) NOT NULL DEFAULT 0,
+    focus NUMERIC(5, 2) NOT NULL DEFAULT 100,
+    emergent TEXT NOT NULL DEFAULT 'curiosity',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Optional life-layer tables (used by companion-style agents; harmless if unused).
+CREATE TABLE IF NOT EXISTS dreams (
+    id SERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+    dream_type TEXT NOT NULL DEFAULT 'dream',
+    intensity NUMERIC(4, 3) NOT NULL DEFAULT 0.500,
+    content TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS journals (
+    id SERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+    title TEXT NOT NULL DEFAULT '',
+    mood TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT ''
+);

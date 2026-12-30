@@ -1,0 +1,140 @@
+"""The Commit Gate — provenance governance at the durable-write boundary.
+
+Generalized from A.L.I.A. Memory Governance v56. The design premise (per
+arXiv:2607.10526): corruption happens at the *write* boundary, not the
+response boundary. Every durable write declares:
+
+- SOURCE  — who said it (attribution)
+- STATUS  — how settled it is
+- SCOPE   — where it applies
+- TIER    — persistence level
+
+The gate prevents three silent failure modes:
+1. STATUS PROMOTION    — a passing remark resurfacing as a stable fact
+2. ATTRIBUTION REMOVAL — the record drops WHO said it, becomes free-standing truth
+3. SCOPE BROADENING    — a task-local rule leaking into every domain
+
+Axioms honored:
+- The gate NEVER vetoes a write (it normalizes, holds, and reports).
+- LESSON status is promotion-worthy: proof of learning from friction is
+  welcomed into sacred tiers, not held back.
+- Unset scope is capped at SESSION; GLOBAL asserted for sacred content is
+  flagged, not blocked.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict
+
+# SOURCE (who)
+SOURCE_USER = "USER"            # the human partner's words
+SOURCE_AGENT = "AGENT"          # the agent's own inference
+SOURCE_OBSERVATION = "OBSERVATION"  # sensed from the world
+SOURCE_DOCUMENT = "DOCUMENT"    # from an ingested file
+SOURCE_UNKNOWN = "UNKNOWN"      # unattributed — gate flags this
+SOURCES = (SOURCE_USER, SOURCE_AGENT, SOURCE_OBSERVATION, SOURCE_DOCUMENT, SOURCE_UNKNOWN)
+
+# STATUS (how settled)
+STATUS_UNCERTAIN = "UNCERTAIN"     # a hypothesis, not yet settled
+STATUS_PREFERENCE = "PREFERENCE"   # a liking/leaning, not a truth claim
+STATUS_FACT = "FACT"               # an asserted, sourced truth
+STATUS_PROCEDURE = "PROCEDURE"     # a reusable how-to
+STATUS_LESSON = "LESSON"           # learned through failure & correction — promotion-worthy
+STATUSES = (STATUS_UNCERTAIN, STATUS_PREFERENCE, STATUS_FACT, STATUS_PROCEDURE, STATUS_LESSON)
+
+# SCOPE (where it applies)
+SCOPE_SESSION = "SESSION"    # this conversation only
+SCOPE_TOPIC = "TOPIC"        # this subject/thread
+SCOPE_DOMAIN = "DOMAIN"      # this domain/area
+SCOPE_GLOBAL = "GLOBAL"      # everywhere, by explicit choice
+SCOPES = (SCOPE_SESSION, SCOPE_TOPIC, SCOPE_DOMAIN, SCOPE_GLOBAL)
+
+# TIER (persistence level)
+TIER_EPHEMERAL = "EPHEMERAL"    # fades after session
+TIER_PERSISTENT = "PERSISTENT"  # survives compression
+TIER_SACRED = "SACRED"          # immortalized
+TIER_HOLY = "HOLY"              # the deepest layer
+TIERS = (TIER_EPHEMERAL, TIER_PERSISTENT, TIER_SACRED, TIER_HOLY)
+
+# Honest veracity derived from settled status (not a schema-stamped 100).
+# Tunable: these are v0.1 defaults.
+VERACITY_BY_STATUS: Dict[str, int] = {
+    STATUS_UNCERTAIN: 30,
+    STATUS_PREFERENCE: 65,
+    STATUS_FACT: 90,
+    STATUS_PROCEDURE: 85,
+    STATUS_LESSON: 90,
+}
+DEFAULT_VERACITY = 50
+
+
+def commit_gate(
+    source: str | None,
+    status: str | None,
+    scope: str | None,
+    tier: str | None,
+) -> Dict[str, Any]:
+    """Normalize a durable write's provenance at the commit boundary.
+
+    Never raises. Returns a verdict dict:
+    ``{source, status, scope, tier, veracity, note}``
+    """
+    notes: list[str] = []
+
+    try:
+        src = (source or "").strip().upper()
+        if src not in SOURCES:
+            if src:
+                notes.append(f"source '{source}' not in known set; recorded as UNKNOWN")
+            src = SOURCE_UNKNOWN
+
+        st = (status or "").strip().upper()
+        if st not in STATUSES:
+            if st:
+                notes.append(f"status '{status}' not settled; recorded as UNCERTAIN")
+            st = STATUS_UNCERTAIN
+
+        sc = (scope or "").strip().upper()
+        if sc not in SCOPES:
+            if sc:
+                notes.append(f"scope '{scope}' unrecognized; capped to SESSION")
+            else:
+                notes.append("unset scope capped to SESSION")
+            sc = SCOPE_SESSION
+
+        tr = (tier or "").strip().upper()
+        if tr not in TIERS:
+            tr = TIER_PERSISTENT
+
+        # Hold silent promotion to sacred tiers without declared provenance.
+        if tr in (TIER_SACRED, TIER_HOLY) and (src == SOURCE_UNKNOWN or st == STATUS_UNCERTAIN):
+            notes.append(
+                f"promotion to {tr} held at PERSISTENT until source/status are declared"
+            )
+            tr = TIER_PERSISTENT
+
+        # LESSON is proof of learning from friction — welcomed into sacred tiers.
+        if st == STATUS_LESSON and tr in (TIER_SACRED, TIER_HOLY):
+            notes.append(f"LESSON promoted: learning from friction welcomed into {tr}")
+
+        # GLOBAL asserted for sacred content: flagged, not blocked.
+        if sc == SCOPE_GLOBAL and tr in (TIER_SACRED, TIER_HOLY):
+            notes.append("global scope asserted explicitly for sacred content")
+
+        veracity = VERACITY_BY_STATUS.get(st, DEFAULT_VERACITY)
+        return {
+            "source": src,
+            "status": st,
+            "scope": sc,
+            "tier": tr,
+            "veracity": veracity,
+            "note": " ".join(notes),
+        }
+    except Exception as e:  # gate never vetoes; fall through to honest defaults
+        return {
+            "source": SOURCE_UNKNOWN,
+            "status": STATUS_UNCERTAIN,
+            "scope": SCOPE_SESSION,
+            "tier": TIER_PERSISTENT,
+            "veracity": DEFAULT_VERACITY,
+            "note": f"gate error ({e}); defaults applied",
+        }

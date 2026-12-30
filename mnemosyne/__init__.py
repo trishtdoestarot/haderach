@@ -1,0 +1,53 @@
+"""Mnemosyne — a PostgreSQL-backed memory provider for Hermes agents.
+
+Named for the Titaness of memory. Design principles:
+
+- **No separate LLM.** Recall is deterministic: SQL + optional local
+  vectors. Unlike Honcho, nothing here calls a deriver model.
+- **Append-only integrity.** Transcript chunks are hash-chained (SHA-256);
+  tampering and re-ordering are detectable by walking the chain.
+- **Provenance at the write boundary.** A.L.I.A. v56 commit gate: every
+  durable write declares source / status / scope / tier and receives an
+  honest veracity score. Corruption happens at the write boundary, not the
+  response boundary (arXiv:2607.10526).
+- **LCM-aware.** Full transcripts are checkpointed *before* Hermes-LCM
+  compresses the context window: lossless archive + lossy window.
+- **Identity is a pointer, not code.** The host profile's ``soul.md`` is
+  read at runtime; nothing agent-specific is hardcoded.
+
+Layering model (respected, not invented here):
+
+    soul.md            = pointer   (identity constants; small, stable)
+    PostgreSQL         = identity  (durable continuity, hash-chained)
+    Hermes memory      = infra cache
+    LCM (lcm.db)       = transcript corpus (lossy, fast, session-scoped)
+"""
+from __future__ import annotations
+
+from .chunking import rough_token_count, sha256, split_into_chunks
+from .config import Config
+from .gate import commit_gate
+from .identity import load_soul, system_prompt_block
+from .integrity import ChainReport, verify_chain
+from .provider import MnemosyneProvider
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "MnemosyneProvider",
+    "Config",
+    "commit_gate",
+    "sha256",
+    "rough_token_count",
+    "split_into_chunks",
+    "verify_chain",
+    "ChainReport",
+    "load_soul",
+    "system_prompt_block",
+    "__version__",
+]
+
+
+def register(ctx) -> None:
+    """Hermes plugin entrypoint: register the memory provider."""
+    ctx.register_memory_provider(MnemosyneProvider())

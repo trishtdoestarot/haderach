@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hermes-mnemosyne"
+version = "0.1.0"
+description = "PostgreSQL-backed, LLM-free memory provider plugin for Hermes agents: hash-chained integrity, provenance-gated writes, LCM-checkpoint-aware."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Patricia Seresin" }]
+keywords = ["hermes", "memory", "postgres", "pgvector", "agents", "lcms"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "psycopg2-binary>=2.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+# Semantic recall (Phase 2). The core package works without this —
+# recall degrades to deterministic text search.
+semantic = ["fastembed>=0.9", "onnxruntime>=1.17"]
+
+[tool.setuptools]
+packages = ["mnemosyne"]
+
+[tool.setuptools.package-data]
+mnemosyne = ["*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# huggingface_hub 2.x registers a pytest11 entry point whose module the
+# gateway-venv copy (1.x, shadowing on sys.path) does not have; disable it.
+addopts = "-p no:huggingface_hub"
