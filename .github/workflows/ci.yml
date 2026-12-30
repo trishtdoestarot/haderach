@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Superseded runs on the same branch are cancelled so we don't stack work.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: unit + live Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          # Trust auth in CI: no password to manage, and the provider's
+          # Config.from_env() falls back to an empty password, which trust
+          # auth accepts. Keeps the workflow free of secret-looking values.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: haderach_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d haderach_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      HADERACH_DB_HOST: 127.0.0.1
+      HADERACH_DB_PORT: "5432"
+      HADERACH_DB_USER: postgres
+      HADERACH_DB_NAME: haderach_ci
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install (core + dev)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run test suite (hermetic unit + live Postgres)
+        run: python -m pytest -v
