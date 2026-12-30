@@ -108,28 +108,44 @@ def fused_score(
 def record_activations(
     cur, pairs: Sequence[Tuple[int, int]], source: str
 ) -> int:
-    """Upsert activation counts for the given pairs. Returns pairs touched.
+    """Upsert activation counts for the given pairs. Returns unique pairs touched.
+
+    Batched: N pairs cost a single round-trip (one INSERT...SELECT over a
+    VALUES list) instead of N. Reversed duplicates within one call — e.g.
+    (9, 3) and (3, 9) — canonicalize and collapse to a single row, so they
+    increment exactly once.
 
     ``source`` is the provenance of the last reinforcement
     (``recall`` | ``associate``) — the same gate philosophy applied to
     learning state: you can see why a path got stronger.
     """
-    n = 0
+    uniq: List[Tuple[int, int]] = []
+    seen = set()
     for a, b in pairs:
         a, b = normalize_pair(a, b)
-        cur.execute(
-            """
-            INSERT INTO associations (a, b, activations, last_source)
-            VALUES (%s, %s, 1, %s)
-            ON CONFLICT (a, b) DO UPDATE
-                SET activations = associations.activations + 1,
-                    last_activated_at = now(),
-                    last_source = EXCLUDED.last_source;
-            """,
-            (a, b, source),
-        )
-        n += 1
-    return n
+        if (a, b) in seen:
+            continue
+        seen.add((a, b))
+        uniq.append((a, b))
+    if not uniq:
+        return 0
+    values_sql = ", ".join(["(%s, %s)"] * len(uniq))
+    params: List[Any] = [source]
+    for a, b in uniq:
+        params.extend([a, b])
+    cur.execute(
+        (
+            "INSERT INTO associations (a, b, activations, last_source) "
+            "SELECT t.a, t.b, 1, %s "
+            f"FROM (VALUES {values_sql}) AS t(a, b) "
+            "ON CONFLICT (a, b) DO UPDATE "
+            "SET activations = associations.activations + 1, "
+            "    last_activated_at = now(), "
+            "    last_source = EXCLUDED.last_source;"
+        ),
+        tuple(params),
+    )
+    return len(uniq)
 
 
 def load_weights(cur, ids: Sequence[int]) -> Dict[Tuple[int, int], int]:

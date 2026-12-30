@@ -68,17 +68,34 @@ class _FakeCur:
         return self._rows[0] if self._rows else None
 
 
-def test_record_activations_normalizes_and_upserts():
+def test_record_activations_batches_and_collapses_reverses():
     cur = _FakeCur()
-    n = A.record_activations(cur, [(9, 3), (3, 9)], source="recall")
-    assert n == 2
+    # Two distinct pairs, plus a reversed duplicate of the first.
+    n = A.record_activations(cur, [(9, 3), (3, 9), (1, 2)], source="recall")
+    assert n == 2                      # (9,3)&(3,9) collapse to (3,9); plus (1,2)
+    assert len(cur.executed) == 1      # single batched round-trip
     sql, params = cur.executed[0]
-    assert params[0] == 3 and params[1] == 9        # canonical (a < b)
-    assert params[2] == "recall"
     assert "ON CONFLICT (a, b)" in sql
     assert "activations = associations.activations + 1" in sql
-    # The reversed input pair canonicalizes identically.
-    assert cur.executed[1][1][:2] == (3, 9)
+    assert "VALUES" in sql
+    assert params[0] == "recall"       # source bound first (the SELECT)
+    # canonical (a < b) pairs, in first-seen order
+    assert (params[1], params[2]) == (3, 9)
+    assert (params[3], params[4]) == (1, 2)
+
+
+def test_record_activations_dedupes_to_single_pair():
+    cur = _FakeCur()
+    n = A.record_activations(cur, [(9, 3), (3, 9)], source="recall")
+    assert n == 1
+    sql, params = cur.executed[0]
+    assert params[1:] == (3, 9)
+
+
+def test_record_activations_empty_is_noop():
+    cur = _FakeCur()
+    assert A.record_activations(cur, [], source="recall") == 0
+    assert cur.executed == []
 
 
 def test_load_weights_pair_lookup():
