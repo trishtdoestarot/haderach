@@ -3,8 +3,8 @@
 Hebbian in spirit, deterministic in practice:
 
 - An **activation** is a memory pair being co-activated by use:
-  returned together in one ``mnemosyne_recall`` (co-relevant to the same
-  query) or traversed by ``mnemosyne_associate`` (the agent walked the
+  returned together in one ``haderach_recall`` (co-relevant to the same
+  query) or traversed by ``haderach_associate`` (the agent walked the
   path).
 - Each pair's activation count is stored in the ``associations`` table —
   durable in Postgres across restarts. It is a **derived learning state**,
@@ -16,14 +16,14 @@ Hebbian in spirit, deterministic in practice:
 
 What consumes the weight:
 
-- ``mnemosyne_associate`` re-ranks candidates by ``sim + BETA * weight`` —
+- ``haderach_associate`` re-ranks candidates by ``sim + BETA * weight`` —
   a reinforced path can outrank a weaker-but-fresher similarity hit.
-- ``mnemosyne_recall`` annotates reinforced pairs among returned results.
-- ``mnemosyne_state`` reports the most reinforced associations.
+- ``haderach_recall`` annotates reinforced pairs among returned results.
+- ``haderach_state`` reports the most reinforced associations.
 
-LLM-free, stdlib only. Disable with ``MNEMOSYNE_ASSOC=false`` (or
-``off``/``0``); tune with ``MNEMOSYNE_ASSOC_TAU`` (saturation, default 5)
-and ``MNEMOSYNE_ASSOC_BETA`` (reinforcement weight, default 0.5).
+LLM-free, stdlib only. Disable with ``HADERACH_ASSOC=false`` (or
+``off``/``0``); tune with ``HADERACH_ASSOC_TAU`` (saturation, default 5)
+and ``HADERACH_ASSOC_BETA`` (reinforcement weight, default 0.5).
 """
 from __future__ import annotations
 
@@ -36,8 +36,8 @@ DEFAULT_BETA = 0.5  # weight of the reinforcement term in associate scoring
 
 
 def enabled() -> bool:
-    """Env override: MNEMOSYNE_ASSOC=false disables plasticity entirely."""
-    return os.getenv("MNEMOSYNE_ASSOC", "auto").strip().lower() not in (
+    """Env override: HADERACH_ASSOC=false disables plasticity entirely."""
+    return os.getenv("HADERACH_ASSOC", "auto").strip().lower() not in (
         "false",
         "off",
         "0",
@@ -46,14 +46,14 @@ def enabled() -> bool:
 
 def tau() -> float:
     try:
-        return max(0.1, float(os.getenv("MNEMOSYNE_ASSOC_TAU", DEFAULT_TAU)))
+        return max(0.1, float(os.getenv("HADERACH_ASSOC_TAU", DEFAULT_TAU)))
     except (TypeError, ValueError):
         return DEFAULT_TAU
 
 
 def beta() -> float:
     try:
-        return max(0.0, float(os.getenv("MNEMOSYNE_ASSOC_BETA", DEFAULT_BETA)))
+        return max(0.0, float(os.getenv("HADERACH_ASSOC_BETA", DEFAULT_BETA)))
     except (TypeError, ValueError):
         return DEFAULT_BETA
 

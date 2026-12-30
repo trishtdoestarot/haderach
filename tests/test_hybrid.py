@@ -1,7 +1,7 @@
 """Unit tests for the hybrid recall merge (RRF) — pure, no DB, no model.
 DB-backed recall (text/cosine/vector SQL) is covered by the live
 integration script against a real Postgres."""
-from mnemosyne.recall import RRF_K, rrf_merge
+from haderach.recall import RRF_K, rrf_merge
 
 
 def _doc(i):

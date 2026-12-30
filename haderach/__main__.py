@@ -1,10 +1,10 @@
-"""Mnemosyne CLI.
+"""Haderach CLI.
 
 Usage:
-    python -m mnemosyne verify [--session HERMES_SESSION_ID]
-    python -m mnemosyne state
+    python -m haderach verify [--session HERMES_SESSION_ID]
+    python -m haderach state
 
-Credentials come from the environment (MNEMOSYNE_* or legacy POSTGRES_*).
+Credentials come from the environment (HADERACH_* or legacy POSTGRES_*).
 """
 from __future__ import annotations
 
@@ -42,8 +42,8 @@ def _state(db: Database) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        prog="mnemosyne",
-        description="Mnemosyne memory provider — integrity and state CLI",
+        prog="haderach",
+        description="Haderach memory provider — integrity and state CLI",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

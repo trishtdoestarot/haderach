@@ -3,7 +3,7 @@
 Two tiers, both LLM-free:
 
 1. **Explicit supersession** — the agent declares ``supersedes: <id>`` on
-   ``mnemosyne_remember``. Hard link: the new row points at the old
+   ``haderach_remember``. Hard link: the new row points at the old
    (``supersedes_id``), the old row is marked ``superseded_by_id``.
 2. **Auto near-duplicate detection** — the write path already computes a
    local embedding; anything in the store with cosine >= ``NEAR_DUP_FLOOR``
@@ -23,7 +23,7 @@ from typing import Dict, List, Tuple
 # Below the recall floor (0.48): noise. Between 0.48 and here: related
 # but distinct. At/above here: near-duplicate — likely a conflict on a
 # detail (different value, date, day, owner...).
-NEAR_DUP_FLOOR = float(os.getenv("MNEMOSYNE_NEAR_DUP_FLOOR", "0.78"))
+NEAR_DUP_FLOOR = float(os.getenv("HADERACH_NEAR_DUP_FLOOR", "0.78"))
 
 # Max near-dup flags reported per write (keeps responses small).
 MAX_NEAR_DUP_FLAGS = 5

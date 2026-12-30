@@ -1,5 +1,5 @@
-# hermes-mnemosyne — memory provider for any Hermes agent
-name: hermes-mnemosyne
+# hermes-haderach — memory provider for any Hermes agent
+name: hermes-haderach
 version: 0.1.0
 description: >
   PostgreSQL-backed memory provider for Hermes. Deterministic LLM-free recall,
@@ -20,7 +20,7 @@ schema:
     description: PostgreSQL port
   - name: db_name
     type: string
-    default: mnemosyne
+    default: haderach
     description: PostgreSQL database name
   - name: db_user
     type: string

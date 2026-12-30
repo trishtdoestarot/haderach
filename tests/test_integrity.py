@@ -1,8 +1,8 @@
 """Tests for hash-chain integrity (pure, no DB required)."""
 from __future__ import annotations
 
-from mnemosyne.chunking import sha256
-from mnemosyne.integrity import verify_chain
+from haderach.chunking import sha256
+from haderach.integrity import verify_chain
 
 
 def _make_chain(contents):

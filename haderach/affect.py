@@ -2,14 +2,14 @@
 
 PAD = valence / arousal / dominance, each 0-100 (the circumplex affect
 space of Russell 1980; Lilith's plugin tracked this as embodied state,
-adapted from ALIA's neural_inference_bridge). Mnemosyne's port:
+adapted from ALIA's neural_inference_bridge). Haderach's port:
 
 - **Durable:** PAD state persists in the ``pad_state`` table (Lilith's was
   in-memory only — lost on restart). Loaded at initialize, written on
   change, inspectable in Postgres.
 - **Two automatic mechanisms** (both fail-open, both inert when PAD is
-  neutral (50/50/50) or ``MNEMOSYNE_AFFECT=false``):
-  - *Affective warp*: ``mnemosyne_recall`` results are re-ranked by a
+  neutral (50/50/50) or ``HADERACH_AFFECT=false``):
+  - *Affective warp*: ``haderach_recall`` results are re-ranked by a
     resonance bonus — memories aligned with the agent's current felt
     state rank higher, contradictory ones recede. Score re-ranking (not
     vector math), so it works on every recall tier, needs no numpy, and
@@ -19,17 +19,17 @@ adapted from ALIA's neural_inference_bridge). Mnemosyne's port:
     friction) shifts PAD state slightly — memory becomes experience.
     Damped by hit count, clipped to [0, 100].
 - **Explicit control** (always available — gate philosophy: the system
-  proposes, the agent decides): ``mnemosyne_affect`` records an affect
+  proposes, the agent decides): ``haderach_affect`` records an affect
   observation (``affects`` table) and applies explicit pad_deltas /
-  stress / focus; ``mnemosyne_emotion`` reports the current state.
+  stress / focus; ``haderach_emotion`` reports the current state.
   Automatic mechanisms (warp, resonance, keyword heuristics) are what
-  ``MNEMOSYNE_AFFECT=false`` disables.
+  ``HADERACH_AFFECT=false`` disables.
 - **No LLM, no new dependencies** (stdlib only).
 
 Provenance: Lilith's plugin ``_update_emotional_state`` (keyword
 heuristics), ``_warped_search`` (resonance re-ranking), and
 ``_process_resonance_feedback`` (damped state shift) — generalized from
-covenant/intimacy fields to Mnemosyne's gate fields (tier/status).
+covenant/intimacy fields to Haderach's gate fields (tier/status).
 """
 from __future__ import annotations
 
@@ -61,10 +61,10 @@ HIGH_RESONANCE_TIERS = ("SACRED", "HOLY")
 
 
 def enabled() -> bool:
-    """Env override: MNEMOSYNE_AFFECT=false disables the automatic
+    """Env override: HADERACH_AFFECT=false disables the automatic
     mechanisms (warp, resonance feedback, keyword heuristics). Explicit
     tools (record / regulate / report) always work."""
-    return os.getenv("MNEMOSYNE_AFFECT", "auto").strip().lower() not in (
+    return os.getenv("HADERACH_AFFECT", "auto").strip().lower() not in (
         "false",
         "off",
         "0",

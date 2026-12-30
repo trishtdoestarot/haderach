@@ -1,7 +1,7 @@
 """Tests for chunking: determinism, no content loss, boundary behavior."""
 from __future__ import annotations
 
-from mnemosyne.chunking import rough_token_count, sha256, split_into_chunks
+from haderach.chunking import rough_token_count, sha256, split_into_chunks
 
 
 def test_sha256_known_vector():

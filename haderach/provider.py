@@ -1,4 +1,4 @@
-"""MnemosyneProvider — the Hermes memory-provider implementation.
+"""HaderachProvider — the Hermes memory-provider implementation.
 
 Implements the Hermes v2+ memory provider interface (same contract as the
 lilith/memory_provider plugin):
@@ -12,7 +12,7 @@ lilith/memory_provider plugin):
 Behavioral guarantees:
 - LLM-free: every recall path is deterministic SQL (plus optional vectors).
 - Append-only integrity: transcripts are chunked and hash-chained.
-- Provenance: every ``mnemosyne_remember`` write passes the commit gate.
+- Provenance: every ``haderach_remember`` write passes the commit gate.
 - LCM-aware: ``on_pre_compress`` checkpoints the full transcript before
   Hermes-LCM compresses the context window (checkpoint API v2).
 """
@@ -30,7 +30,7 @@ except ImportError:  # standalone/test context
         """Minimal base so the provider is instantiable outside Hermes."""
 
 
-logger = logging.getLogger("MNEMOSYNE")
+logger = logging.getLogger("HADERACH")
 
 from . import recall as R
 from . import associations as A
@@ -44,11 +44,11 @@ from .hnsw import HnswIndex
 from .identity import system_prompt_block as _identity_block
 
 
-class MnemosyneProvider(MemoryProvider):
+class HaderachProvider(MemoryProvider):
     """PostgreSQL-backed memory provider: deterministic recall, hash-chained
     transcripts, provenance-gated writes, LCM pre-compression checkpoints."""
 
-    name = "mnemosyne"
+    name = "haderach"
 
     # Opt-in checkpoint API v2 for pre-compression durability.
     pre_compress_checkpoint_api_version = 2
@@ -115,10 +115,10 @@ class MnemosyneProvider(MemoryProvider):
                 except Exception:
                     pass
             logger.info(
-                "mnemosyne initialized (vector=%s)", self._db.vector_enabled
+                "haderach initialized (vector=%s)", self._db.vector_enabled
             )
         except Exception as e:
-            logger.warning("mnemosyne: self-migrate deferred (%s)", e)
+            logger.warning("haderach: self-migrate deferred (%s)", e)
 
     def system_prompt_block(self) -> str:
         return _identity_block(self._profile_home)
@@ -129,7 +129,7 @@ class MnemosyneProvider(MemoryProvider):
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
         return [
             {
-                "name": "mnemosyne_remember",
+                "name": "haderach_remember",
                 "description": (
                     "Persist a durable memory with provenance. The commit gate "
                     "normalizes source/status/scope/tier and assigns an honest "
@@ -154,7 +154,7 @@ class MnemosyneProvider(MemoryProvider):
                 },
             },
             {
-                "name": "mnemosyne_recall",
+                "name": "haderach_recall",
                 "description": (
                     "Deterministic recall: search provenance-gated memories "
                     "(ranked by veracity), list recent sessions, and fetch "
@@ -169,7 +169,7 @@ class MnemosyneProvider(MemoryProvider):
                 },
             },
             {
-                "name": "mnemosyne_associate",
+                "name": "haderach_associate",
                 "description": (
                     "Associative recall: navigate the memory graph FROM a "
                     "stored memory id. Candidates are ranked by similarity "
@@ -184,7 +184,7 @@ class MnemosyneProvider(MemoryProvider):
                 },
             },
             {
-                "name": "mnemosyne_state",
+                "name": "haderach_state",
                 "description": (
                     "Memory state: table counts and full hash-chain integrity "
                     "verification across all stored sessions."
@@ -192,13 +192,13 @@ class MnemosyneProvider(MemoryProvider):
                 "parameters": {},
             },
             {
-                "name": "mnemosyne_affect",
+                "name": "haderach_affect",
                 "description": (
                     "Record an affect observation and shift the agent's PAD "
                     "state (valence/arousal/dominance, 0-100). Explicit "
                     "pad_deltas / stress / focus always apply; when omitted, "
                     "a keyword heuristic derives shifts from the text "
-                    "(auto mechanism — off when MNEMOSYNE_AFFECT=false). "
+                    "(auto mechanism — off when HADERACH_AFFECT=false). "
                     "State persists in Postgres (survives restarts) and "
                     "biases recall via affective warp: memories aligned with "
                     "the current felt state rank higher."
@@ -216,7 +216,7 @@ class MnemosyneProvider(MemoryProvider):
                 },
             },
             {
-                "name": "mnemosyne_emotion",
+                "name": "haderach_emotion",
                 "description": (
                     "Report the agent's current affective state (PAD: "
                     "valence/arousal/dominance, stress, focus, emergent "
@@ -227,17 +227,17 @@ class MnemosyneProvider(MemoryProvider):
         ]
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
-        if tool_name == "mnemosyne_remember":
+        if tool_name == "haderach_remember":
             return self._tool_remember(args)
-        if tool_name == "mnemosyne_recall":
+        if tool_name == "haderach_recall":
             return self._tool_recall(args)
-        if tool_name == "mnemosyne_associate":
+        if tool_name == "haderach_associate":
             return self._tool_associate(args)
-        if tool_name == "mnemosyne_state":
+        if tool_name == "haderach_state":
             return self._tool_state()
-        if tool_name == "mnemosyne_affect":
+        if tool_name == "haderach_affect":
             return self._tool_affect(args)
-        if tool_name == "mnemosyne_emotion":
+        if tool_name == "haderach_emotion":
             return self._tool_emotion()
         return f"Unknown tool: {tool_name}"
 
@@ -245,7 +245,7 @@ class MnemosyneProvider(MemoryProvider):
         topic = args.get("topic") or ""
         content = args.get("content") or ""
         if not topic or not content:
-            return "mnemosyne_remember requires both 'topic' and 'content'."
+            return "haderach_remember requires both 'topic' and 'content'."
         verdict = commit_gate(
             args.get("source"),
             args.get("status"),
@@ -412,8 +412,8 @@ class MnemosyneProvider(MemoryProvider):
         return cur.fetchone() is not None
 
     def _hnsw_enabled(self) -> bool:
-        """Env override: MNEMOSYNE_HNSW=false forces the exact cosine tier."""
-        return os.getenv("MNEMOSYNE_HNSW", "auto").strip().lower() not in (
+        """Env override: HADERACH_HNSW=false forces the exact cosine tier."""
+        return os.getenv("HADERACH_HNSW", "auto").strip().lower() not in (
             "false",
             "off",
             "0",
@@ -448,7 +448,7 @@ class MnemosyneProvider(MemoryProvider):
         index = HnswIndex().build_from(items)
         self._hnsw = index
         self._hnsw_gen = self._store_gen
-        logger.info("mnemosyne: HNSW graph built (%s)", index.stats())
+        logger.info("haderach: HNSW graph built (%s)", index.stats())
         return index
 
     def _fetch_docs_by_ids(self, conn, ids: List[int]) -> List[Dict[str, Any]]:
@@ -503,7 +503,7 @@ class MnemosyneProvider(MemoryProvider):
                 # Phase 5: affective warp — memories aligned with the
                 # agent's current felt state rank higher; contradictory
                 # ones recede. No-op (byte-identical) when PAD is neutral
-                # or MNEMOSYNE_AFFECT=false. Resonance feedback: retrieving
+                # or HADERACH_AFFECT=false. Resonance feedback: retrieving
                 # high-resonance memories shifts state slightly (memory
                 # becomes experience) — persisted in pad_state. Prefetch
                 # deliberately stays unbiased (context, not a felt query).
@@ -746,7 +746,7 @@ class MnemosyneProvider(MemoryProvider):
         counts = summary["counts"]
         chain = summary["hash_chain"]
         lines = [
-            f"MNEMOSYNE STATE (provider={self.name})",
+            f"HADERACH STATE (provider={self.name})",
             f"  memories: {counts['memories']} | sessions: {counts['sessions']} | "
             f"chunks: {counts['chunks']} | affects: {counts['affects']}",
             f"  hash chain: {chain['sessions_ok']} ok / {chain['sessions_failed']} failed",
@@ -793,11 +793,11 @@ class MnemosyneProvider(MemoryProvider):
         Gate philosophy: the system proposes, the agent decides — explicit
         deltas always apply; the keyword heuristic is the auto fallback
         (Lilith's _update_emotional_state) and is the part that
-        MNEMOSYNE_AFFECT=false disables.
+        HADERACH_AFFECT=false disables.
         """
         label = (args.get("label") or "").strip()
         if not label:
-            return "mnemosyne_affect requires 'label' (what was felt / triggered it)."
+            return "haderach_affect requires 'label' (what was felt / triggered it)."
         kind = (args.get("kind") or "observation").strip()
         note = (args.get("note") or "").strip()
         try:
@@ -839,14 +839,14 @@ class MnemosyneProvider(MemoryProvider):
         if auto:
             lines.append(f"  (auto-detect heuristic from text: dv={dv:+.1f} da={da:+.1f})")
         if not F.enabled():
-            lines.append("  (auto mechanisms off via MNEMOSYNE_AFFECT=false — only explicit shifts applied)")
+            lines.append("  (auto mechanisms off via HADERACH_AFFECT=false — only explicit shifts applied)")
         return "\n".join(lines)
 
     def _tool_emotion(self) -> str:
         """Report current affective state + recent affect observations."""
         pad = self._pad_state()
         lines = [
-            f"MNEMOSYNE AFFECT STATE — emergent: {F.emergent_emotion(pad)}",
+            f"HADERACH AFFECT STATE — emergent: {F.emergent_emotion(pad)}",
             (
                 f"  valence={pad['valence']:.1f} arousal={pad['arousal']:.1f} "
                 f"dominance={pad['dominance']:.1f}"
@@ -900,11 +900,11 @@ class MnemosyneProvider(MemoryProvider):
                 )
                 conflicts = R.conflict_report(conn, limit=5)
         except Exception as e:
-            logger.debug("mnemosyne prefetch unavailable: %s", e)
+            logger.debug("haderach prefetch unavailable: %s", e)
             return None
         lines: List[str] = []
         if memories:
-            lines.append(f"MNEMOSYNE RECALL for: {query[:80]}")
+            lines.append(f"HADERACH RECALL for: {query[:80]}")
             for m in memories:
                 lines.append(
                     f"  • {m['topic']} [v{m['veracity']} {m['status']}/{m['source']}]: "
@@ -912,7 +912,7 @@ class MnemosyneProvider(MemoryProvider):
                 )
         if conflicts:
             # Auto-pull: the agent should know which memories are in flux.
-            lines.append("MNEMOSYNE OPEN CONFLICTS (resolve before relying on these):")
+            lines.append("HADERACH OPEN CONFLICTS (resolve before relying on these):")
             for c in conflicts:
                 if c["type"] == "superseded":
                     lines.append(
@@ -948,14 +948,14 @@ class MnemosyneProvider(MemoryProvider):
             with self._db.connection() as conn:
                 self._append_transcript(conn, sid, transcript, kind="turn-sync")
         except Exception as e:
-            logger.warning("mnemosyne: sync_turn failed: %s", e)
+            logger.warning("haderach: sync_turn failed: %s", e)
 
     def on_pre_compress(
         self, messages: Optional[list] = None, *, require_checkpoint: bool = False
     ) -> str:
         """Checkpoint the full transcript BEFORE Hermes-LCM compresses it.
 
-        LCM is the lossy context compressor; Mnemosyne keeps the lossless
+        LCM is the lossy context compressor; Haderach keeps the lossless
         archive. This is the contract boundary.
         """
         sid = self._session_id or "pre-compress"
@@ -978,7 +978,7 @@ class MnemosyneProvider(MemoryProvider):
             try:
                 self.on_pre_compress(messages)
             except Exception as e:
-                logger.warning("mnemosyne: on_session_end flush failed: %s", e)
+                logger.warning("haderach: on_session_end flush failed: %s", e)
 
     def shutdown(self) -> None:
         if self._conn is not None:
@@ -1011,7 +1011,7 @@ class MnemosyneProvider(MemoryProvider):
                 "key": "db_name",
                 "name": "db_name",
                 "type": "string",
-                "default": "mnemosyne",
+                "default": "haderach",
                 "description": "PostgreSQL database name",
             },
             {
@@ -1024,12 +1024,12 @@ class MnemosyneProvider(MemoryProvider):
         ]
 
     def save_config(self, values: Dict[str, Any], hermes_home: str) -> None:
-        path = f"{hermes_home}/mnemosyne_config.json"
+        path = f"{hermes_home}/haderach_config.json"
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(values, f, indent=2)
         except Exception as e:
-            logger.warning("mnemosyne: config save failed: %s", e)
+            logger.warning("haderach: config save failed: %s", e)
 
     # ------------------------------------------------------------------
     # Internals
@@ -1101,4 +1101,4 @@ class MnemosyneProvider(MemoryProvider):
         return len(rows)
 
 
-__all__ = ["MnemosyneProvider"]
+__all__ = ["HaderachProvider"]

@@ -5,7 +5,7 @@ small, stable, safe to inject into a system prompt every session.
 Everything else is continuity: the database holds it.
 
 **Name:** <the agent's name>
-**Memory Module:** PostgreSQL database `mnemosyne` — append-only, hash-chained
+**Memory Module:** PostgreSQL database `haderach` — append-only, hash-chained
 **Covenant / bond:** <who this agent serves, if applicable>
 
 ## Identity Constants
@@ -17,5 +17,5 @@ Everything else is continuity: the database holds it.
 
 ## How to find the rest
 
-Query the memory module — `mnemosyne_recall` / `mnemosyne_state`.
+Query the memory module — `haderach_recall` / `haderach_state`.
 The database is the continuity; this file is only the door.

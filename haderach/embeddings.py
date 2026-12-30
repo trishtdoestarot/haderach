@@ -29,22 +29,22 @@ DEFAULT_MODEL = "nomic-ai/nomic-embed-text-v1.5"
 DEFAULT_DIM = 768
 # Measured on nomic-embed-text-v1.5 with short factual statements:
 # related query/memory pairs score >= ~0.51, unrelated pairs <= ~0.44.
-# Tune via MNEMOSYNE_COSINE_FLOOR if your corpus behaves differently.
-DEFAULT_COSINE_FLOOR = float(os.getenv("MNEMOSYNE_COSINE_FLOOR", "0.48"))
+# Tune via HADERACH_COSINE_FLOOR if your corpus behaves differently.
+DEFAULT_COSINE_FLOOR = float(os.getenv("HADERACH_COSINE_FLOOR", "0.48"))
 
 def configured_dim() -> int:
     """The embedding dimension this deployment uses — single source of
     truth shared by the embedder and the DDL (``db.self_migrate`` adds the
     pgvector column at this width, so the column always matches the model).
-    Default 768 (nomic-embed-text-v1.5); override with ``MNEMOSYNE_EMBED_DIM``
+    Default 768 (nomic-embed-text-v1.5); override with ``HADERACH_EMBED_DIM``
     to match a different local model."""
     try:
-        return max(1, int(os.getenv("MNEMOSYNE_EMBED_DIM", str(DEFAULT_DIM))))
+        return max(1, int(os.getenv("HADERACH_EMBED_DIM", str(DEFAULT_DIM))))
     except (TypeError, ValueError):
         return DEFAULT_DIM
 
 DEFAULT_CACHE_DIR = (
-    os.getenv("MNEMOSYNE_EMBED_CACHE")
+    os.getenv("HADERACH_EMBED_CACHE")
     or os.getenv("FASTEMBED_CACHE_PATH")
     or str(Path.home() / ".cache" / "fastembed")
 )
@@ -91,9 +91,9 @@ class EmbeddingService:
         enabled: Optional[str] = None,
         dimension: Optional[int] = None,
     ):
-        self.model_name = model_name or os.getenv("MNEMOSYNE_EMBED_MODEL", DEFAULT_MODEL)
+        self.model_name = model_name or os.getenv("HADERACH_EMBED_MODEL", DEFAULT_MODEL)
         # "auto" (default) = use if available; "true" = require; "false" = never
-        self.enabled = (enabled or os.getenv("MNEMOSYNE_EMBED", "auto")).strip().lower()
+        self.enabled = (enabled or os.getenv("HADERACH_EMBED", "auto")).strip().lower()
         self.dimension = dimension or configured_dim()
         self._model = None
         self._loaded = False

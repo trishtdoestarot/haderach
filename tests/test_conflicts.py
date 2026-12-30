@@ -6,8 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mnemosyne import conflicts as C  # noqa: E402
-from mnemosyne.recall import annotate_supersession  # noqa: E402
+from haderach import conflicts as C  # noqa: E402
+from haderach.recall import annotate_supersession  # noqa: E402
 
 
 def test_classify_bands():

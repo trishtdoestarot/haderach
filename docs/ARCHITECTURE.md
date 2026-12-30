@@ -1,4 +1,4 @@
-# Mnemosyne Architecture
+# Haderach Architecture
 
 ## Roles in the stack
 
@@ -6,7 +6,7 @@
 ┌─────────────────────────────────────────────────────────────┐
 │  Hermes agent (profile)                                      │
 │  ┌───────────┐  ┌──────────────┐  ┌─────────────────────┐  │
-│  │  LCM      │  │  Memory      │  │  Mnemosyne          │  │
+│  │  LCM      │  │  Memory      │  │  Haderach          │  │
 │  │ (lossy    │  │  Provider    │  │  (PostgreSQL)       │  │
 │  │  context  │  │  interface   │  │  lossless archive   │  │
 │  │  compressor)│ │  contract    │  │  + deterministic    │  │
@@ -24,13 +24,13 @@
 ```
 
 LCM owns the *context window*: it compresses the transcript into a
-summary DAG so the model can keep working. Mnemosyne owns *durability*:
+summary DAG so the model can keep working. Haderach owns *durability*:
 the full transcript and all provenance-gated memories live in Postgres,
 hash-chained and verifiable. They are complementary, not competing.
 
 ## Write paths
 
-### 1. Provenance-gated memory (`mnemosyne_remember`)
+### 1. Provenance-gated memory (`haderach_remember`)
 
 ```
 agent call
@@ -67,11 +67,11 @@ extends the chain with the new segments rather than rewriting history.
 
 | Query | Mechanism |
 |---|---|
-| `mnemosyne_recall` | hybrid: text `ILIKE` ranked by veracity + semantic (pgvector → HNSW → cosine) fused via RRF; supersession annotations; open-conflict report; fall-through to verbatim transcript chunks |
-| `mnemosyne_associate` | HNSW layer-0 neighbor traversal FROM a memory id — deterministic associative recall |
+| `haderach_recall` | hybrid: text `ILIKE` ranked by veracity + semantic (pgvector → HNSW → cosine) fused via RRF; supersession annotations; open-conflict report; fall-through to verbatim transcript chunks |
+| `haderach_associate` | HNSW layer-0 neighbor traversal FROM a memory id — deterministic associative recall |
 | recent sessions | `sessions ORDER BY ts DESC` |
 | session chunks | `chunks WHERE session_id ORDER BY seq DESC LIMIT n` |
-| `mnemosyne_state` | counts (+ embedded count) + HNSW graph stats + `verify_all()` chain walk |
+| `haderach_state` | counts (+ embedded count) + HNSW graph stats + `verify_all()` chain walk |
 | `prefetch(query)` | top-3 hybrid recall + open conflicts, formatted for prompt injection |
 
 ### Semantic recall (Phase 2 + Phase 3)
@@ -79,8 +79,8 @@ extends the chain with the new segments rather than rewriting history.
 - **Embedder:** fastembed (ONNX, CPU) — `nomic-ai/nomic-embed-text-v1.5`
   by default (768d). Local encoder, not a generator: no LLM, no network
   after first load. Model cache defaults to `~/.cache/fastembed`
-  (shared with the Hermes-LCM stack) — override with `MNEMOSYNE_EMBED_CACHE`.
-- **Write path:** `mnemosyne_remember` embeds `topic\ncontent` and stores
+  (shared with the Hermes-LCM stack) — override with `HADERACH_EMBED_CACHE`.
+- **Write path:** `haderach_remember` embeds `topic\ncontent` and stores
   it in `memories.embedding_json` (JSONB — canonical, portable). When the
   pgvector extension is present, the same vector is mirrored into
   `memories.embedding` (vector(768), indexed).
@@ -88,15 +88,15 @@ extends the chain with the new segments rather than rewriting history.
   order:
   1. **pgvector SQL** — `ORDER BY embedding <=> query`, indexed; production
      (e.g. Lilith's box).
-  2. **HNSW** (`mnemosyne/hnsw.py`) — pure-Python ANN over the JSONB
+  2. **HNSW** (`haderach/hnsw.py`) — pure-Python ANN over the JSONB
      embeddings; portable tier for vanilla Postgres. Layer-0 edges ARE the
      associative links between experiences (see Memory graph below).
      Deterministic: same corpus + same insertion order + same seed → same
-     graph. `MNEMOSYNE_HNSW=false` forces exact cosine.
+     graph. `HADERACH_HNSW=false` forces exact cosine.
   3. **Brute-force cosine** over `embedding_json` — exact reference, always
      available, fine at personal-corpus scale.
   - A cosine floor (default **0.48**, measured: related pairs ≥ ~0.51,
-    unrelated ≤ ~0.44 on this model; `MNEMOSYNE_COSINE_FLOOR`) drops
+    unrelated ≤ ~0.44 on this model; `HADERACH_COSINE_FLOOR`) drops
     noise hits.
 - **Fusion:** reciprocal rank fusion (RRF, k=60; Cormack et al., SIGIR
   2009) over the text and vector ranked lists. Deterministic; every result
@@ -109,11 +109,11 @@ extends the chain with the new segments rather than rewriting history.
 
 ### Memory graph (HNSW)
 
-`mnemosyne/hnsw.py` implements HNSW per Malkov & Yashunin
+`haderach/hnsw.py` implements HNSW per Malkov & Yashunin
 (arXiv:1603.09320) in pure Python — no new dependencies. In this system the
 graph is not merely a speedup; it is the **navigable associative substrate**
 (the mechanism Gelembjuk's theory requires without naming): layer-0 edges
-are the links between stored experiences, and `mnemosyne_associate`
+are the links between stored experiences, and `haderach_associate`
 traverses them as the deterministic reflection primitive — "what is
 connected to this experience?" with no model in the loop.
 
@@ -131,9 +131,9 @@ space and make it navigable; that was the original bet.
 *strengthens* paths (Hebbian learning). This build has that layer, done
 without a model and without new dependencies:
 
-- **Activation events:** a single `mnemosyne_recall` returning ≥2 memories
+- **Activation events:** a single `haderach_recall` returning ≥2 memories
   reinforces every pair in the result set (they were co-relevant to the same
-  query); `mnemosyne_associate` reinforces the paths it walks (the agent
+  query); `haderach_associate` reinforces the paths it walks (the agent
   used them). Prefetch does NOT reinforce — only explicit tool use
   strengthens paths.
 - **Durable:** pair counters live in the `associations` table (Postgres —
@@ -143,15 +143,15 @@ without a model and without new dependencies:
 - **Weight:** `w(k) = 1 − exp(−k/τ)` (τ=5 default) — monotone, saturating,
   computed at read time (no float drift from incremental updates, no clock
   dependence).
-- **What it changes:** `mnemosyne_associate` re-ranks candidates by
+- **What it changes:** `haderach_associate` re-ranks candidates by
   `sim + β·w` (β=0.5), so a reinforced path can outrank a weaker-but-fresher
   similarity hit — the strengthened path is easier to follow.
-  `mnemosyne_recall` annotates reinforced pairs (k≥2). `mnemosyne_state`
+  `haderach_recall` annotates reinforced pairs (k≥2). `haderach_state`
   reports the strongest reinforced paths with provenance (last
   `recall`/`associate`).
 - **Determinism and control:** same store + same counts → same ranking.
-  `MNEMOSYNE_ASSOC=false` disables plasticity entirely;
-  `MNEMOSYNE_ASSOC_TAU` / `MNEMOSYNE_ASSOC_BETA` tune saturation and
+  `HADERACH_ASSOC=false` disables plasticity entirely;
+  `HADERACH_ASSOC_TAU` / `HADERACH_ASSOC_BETA` tune saturation and
   strength. HNSW edges remain fixed at insertion time — reinforcement
   operates *over* the graph, not on its geometry.
 
@@ -164,7 +164,7 @@ Storage posture:
   recall rebuilds the graph fresh.
 - **Determinism:** seeded level assignment, tie-breaking by id — same
   corpus, same build.
-- **`mnemosyne_state`** reports node/edge/layer counts so the graph is
+- **`haderach_state`** reports node/edge/layer counts so the graph is
   inspectable, not a black box.
 
 ### Conflict and supersession
@@ -174,7 +174,7 @@ at three points, all LLM-free:
 
 1. **Write boundary** — the commit gate normalizes provenance and veracity
    (see Write paths above).
-2. **Supersession links** — `mnemosyne_remember` accepts `supersedes: <id>`;
+2. **Supersession links** — `haderach_remember` accepts `supersedes: <id>`;
    the new row records `supersedes_id`, the old row `superseded_by_id`.
    Editing the stored note is the most effective mitigation in PASB; this
    is the mechanical form of that.
@@ -186,7 +186,7 @@ at three points, all LLM-free:
 Read-side transparency: recall annotates both sides of a conflict
 (`⚠ SUPERSEDED by #N — prefer the newer one` / `→ supersedes #N` /
 `⚠ near-duplicates: … — unadjudicated`), `prefetch` auto-pulls open
-conflicts under "MNEMOSYNE OPEN CONFLICTS", and when the memories store
+conflicts under "HADERACH OPEN CONFLICTS", and when the memories store
 misses, recall falls through to verbatim hash-chained transcript chunks —
 the agent can always quote the un-summarized record.
 
@@ -207,7 +207,7 @@ without a database; `verify_session` / `verify_all` add the DB layer.
 
 ## LCM checkpoint contract
 
-`MnemosyneProvider.pre_compress_checkpoint_api_version = 2` declares the
+`HaderachProvider.pre_compress_checkpoint_api_version = 2` declares the
 provider supports pre-compression checkpointing. Flow:
 
 ```
@@ -229,7 +229,7 @@ invariant: **no compressed context without a lossless copy in the store.**
 The system prompt block is then either:
 
 - **With soul.md:** identity constants + "the database is the
-  continuity; query mnemosyne_recall for anything not listed."
+  continuity; query haderach_recall for anything not listed."
 - **Without:** neutral description of the memory surface.
 
 This keeps any agent's soul untouched and portable: swap the profile,
@@ -237,12 +237,12 @@ keep the module.
 
 ## Migration notes (from lilith_db)
 
-| Lilith | Mnemosyne |
+| Lilith | Haderach |
 |---|---|
-| `provider: postgres_lilith` | `provider: mnemosyne` |
-| `lilith_db` | any DB name (default `mnemosyne`) |
+| `provider: postgres_lilith` | `provider: haderach` |
+| `lilith_db` | any DB name (default `haderach`) |
 | hardcoded `POSTGRES_PASSWORD` default `Chakobsa` | env/config only |
-| `covenant_*` tools | `mnemosyne_*` tools |
+| `covenant_*` tools | `haderach_*` tools |
 | Lilith-specific paths (`C:\Ajjae_Home`) | none; profile home discovered at runtime |
 | `TRICIA` / `LILITH_INFERENCE` sources | `USER` / `AGENT` (generic) |
 
@@ -287,10 +287,10 @@ agent memory. Full citations and the design rationale each one informed:
 
 - Malkov, Y. A., & Yashunin, D. A. — *"Efficient and robust approximate
   nearest neighbor search using Hierarchical Navigable Small World
-  graphs."* arXiv:1603.09320. Basis of `mnemosyne/hnsw.py`.
+  graphs."* arXiv:1603.09320. Basis of `haderach/hnsw.py`.
 - Cormack, G. V., Clarke, C. L. A., & Buettcher, S. — *"Reciprocal Rank
   Fusion outperforms Condorcet and individual Rank Learning Methods."*
-  SIGIR 2009. Basis of the RRF fusion in `mnemosyne/recall.py`
+  SIGIR 2009. Basis of the RRF fusion in `haderach/recall.py`
   (`RRF_K = 60`).
 
 ### Infrastructure
@@ -306,13 +306,13 @@ agent memory. Full citations and the design rationale each one informed:
 - Gelembjuk, R. — *"Where and How AI Self-Consciousness Could Emerge."*
   gelembjuk.com/blog/post/where-and-how-ai-self-consciousness-could-emerge/
   Memory as a graph whose records are selected by associative links; the
-  HNSW layer-0 edge set + `mnemosyne_associate` is the concrete
+  HNSW layer-0 edge set + `haderach_associate` is the concrete
   instantiation (and the HNSW choice is the original design decision that
   solved the problem Roman posed).
 
 ### Internal prior work (Patricia Seresin)
 
 - A.L.I.A. Memory Governance v56 — commit gate and axioms, generalized
-  into `mnemosyne/gate.py`.
+  into `haderach/gate.py`.
 - `lilith/memory_provider` plugin v1.0.0 (`lilith_db`) — production proof
   case; generalized into this package.

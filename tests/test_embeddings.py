@@ -1,4 +1,4 @@
-"""Unit tests for mnemosyne.embeddings — pure logic + degradation paths.
+"""Unit tests for haderach.embeddings — pure logic + degradation paths.
 No model download, no network: the real fastembed model is only exercised
 in the live integration script, never in the test suite."""
 import math
@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from mnemosyne.embeddings import (
+from haderach.embeddings import (
     EmbeddingService,
     cosine_similarity,
     normalize,

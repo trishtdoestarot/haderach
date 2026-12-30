@@ -1,4 +1,4 @@
-"""Recall over the Mnemosyne store — deterministic, no LLM.
+"""Recall over the Haderach store — deterministic, no LLM.
 
 Three layers, all combinable:
 
@@ -18,7 +18,7 @@ The semantic tier has three backends, in preference order:
 
 - pgvector SQL (`embedding <=> query`) when the extension + column exist
   (indexed; production, e.g. Lilith's box)
-- **HNSW** — the navigable memory graph (``mnemosyne.hnsw``), pure-Python
+- **HNSW** — the navigable memory graph (``haderach.hnsw``), pure-Python
   ANN over the JSONB embeddings. The layer-0 edges ARE the associative
   links between experiences; ``neighbors()`` is the deterministic
   association/reflection primitive. This is this system's original design
@@ -146,7 +146,7 @@ def recall_memories_hnsw(
 ) -> List[Dict[str, Any]]:
     """Semantic recall over the navigable memory graph (HNSW).
 
-    ``index`` is an ``mnemosyne.hnsw.HnswIndex`` built from the store's
+    ``index`` is an ``haderach.hnsw.HnswIndex`` built from the store's
     embeddings; ``fetch_docs(ids) -> list[dict]`` fetches the full rows for
     the candidate ids (kept injectable so this stays unit-testable without
     a DB). Hits below ``cosine_floor`` are treated as noise and excluded

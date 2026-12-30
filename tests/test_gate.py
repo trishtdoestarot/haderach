@@ -1,7 +1,7 @@
 """Tests for the commit gate (provenance normalization)."""
 from __future__ import annotations
 
-from mnemosyne.gate import commit_gate
+from haderach.gate import commit_gate
 
 
 def test_gate_normalizes_unknowns():

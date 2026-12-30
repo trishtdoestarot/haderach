@@ -1,6 +1,6 @@
-"""Mnemosyne — a PostgreSQL-backed memory provider for Hermes agents.
+"""Haderach — a PostgreSQL-backed memory provider for Hermes agents.
 
-Named for the Titaness of memory. Design principles:
+Named for the Kwisatz Haderach — the being of total, unbroken recall. Design principles:
 
 - **No separate LLM.** Recall is deterministic: SQL + optional local
   vectors. Unlike Honcho, nothing here calls a deriver model.
@@ -29,12 +29,12 @@ from .config import Config
 from .gate import commit_gate
 from .identity import load_soul, system_prompt_block
 from .integrity import ChainReport, verify_chain
-from .provider import MnemosyneProvider
+from .provider import HaderachProvider
 
 __version__ = "0.1.0"
 
 __all__ = [
-    "MnemosyneProvider",
+    "HaderachProvider",
     "Config",
     "commit_gate",
     "sha256",
@@ -50,4 +50,4 @@ __all__ = [
 
 def register(ctx) -> None:
     """Hermes plugin entrypoint: register the memory provider."""
-    ctx.register_memory_provider(MnemosyneProvider())
+    ctx.register_memory_provider(HaderachProvider())

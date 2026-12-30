@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hermes-mnemosyne"
+name = "hermes-haderach"
 version = "0.1.0"
 description = "PostgreSQL-backed, LLM-free memory provider plugin for Hermes agents: hash-chained integrity, provenance-gated writes, LCM-checkpoint-aware."
 readme = "README.md"
@@ -27,10 +27,10 @@ dev = ["pytest>=7"]
 semantic = ["fastembed>=0.9", "onnxruntime>=1.17"]
 
 [tool.setuptools]
-packages = ["mnemosyne"]
+packages = ["haderach"]
 
 [tool.setuptools.package-data]
-mnemosyne = ["*.sql"]
+haderach = ["*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

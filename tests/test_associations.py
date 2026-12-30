@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from mnemosyne import associations as A
+from haderach import associations as A
 
 
 def test_normalize_pair_orders_and_rejects_self():
@@ -121,14 +121,14 @@ def test_top_associations_shape():
 
 
 def test_env_toggles_default_on(monkeypatch):
-    monkeypatch.delenv("MNEMOSYNE_ASSOC", raising=False)
+    monkeypatch.delenv("HADERACH_ASSOC", raising=False)
     assert A.enabled() is True
     for off in ("false", "off", "0"):
-        monkeypatch.setenv("MNEMOSYNE_ASSOC", off)
+        monkeypatch.setenv("HADERACH_ASSOC", off)
         assert A.enabled() is False
-    monkeypatch.setenv("MNEMOSYNE_ASSOC", "auto")
+    monkeypatch.setenv("HADERACH_ASSOC", "auto")
     assert A.enabled() is True
-    monkeypatch.setenv("MNEMOSYNE_ASSOC_TAU", "10")
+    monkeypatch.setenv("HADERACH_ASSOC_TAU", "10")
     assert A.tau() == 10.0
-    monkeypatch.setenv("MNEMOSYNE_ASSOC_BETA", "0.25")
+    monkeypatch.setenv("HADERACH_ASSOC_BETA", "0.25")
     assert A.beta() == 0.25

@@ -1,14 +1,14 @@
 """Tests for the affective state (PAD) + resonance feedback layer.
 
 All pure-function: no database required (the Postgres helpers in
-mnemosyne.affect are exercised by the live integration script).
+haderach.affect are exercised by the live integration script).
 """
 from __future__ import annotations
 
 import pytest
 
-from mnemosyne import MnemosyneProvider
-from mnemosyne import affect as F
+from haderach import HaderachProvider
+from haderach import affect as F
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +154,7 @@ def test_apply_warp_neutral_is_noop():
 
 
 def test_apply_warp_disabled_by_env(monkeypatch):
-    monkeypatch.setenv("MNEMOSYNE_AFFECT", "false")
+    monkeypatch.setenv("HADERACH_AFFECT", "false")
     pad = {"valence": 80.0, "arousal": 50.0, "dominance": 50.0}
     results = F.apply_warp([{"id": 1, "content": "warm love"}], pad)
     assert results[0] == {"id": 1, "content": "warm love"}
@@ -220,7 +220,7 @@ def test_resonance_feedback_zero_hits_noop():
 
 
 def test_resonance_feedback_disabled_by_env(monkeypatch):
-    monkeypatch.setenv("MNEMOSYNE_AFFECT", "false")
+    monkeypatch.setenv("HADERACH_AFFECT", "false")
     pad = F.default_pad()
     assert F.resonance_feedback(pad, [{"tier": "SACRED"}]) == 0
     assert F.is_neutral(pad)
@@ -231,20 +231,20 @@ def test_resonance_feedback_disabled_by_env(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_affect_tools_registered():
-    schemas = MnemosyneProvider().get_tool_schemas()
+    schemas = HaderachProvider().get_tool_schemas()
     names = {s["name"] for s in schemas}
-    assert "mnemosyne_affect" in names
-    assert "mnemosyne_emotion" in names
+    assert "haderach_affect" in names
+    assert "haderach_emotion" in names
 
 
 def test_affect_requires_label():
-    out = MnemosyneProvider().handle_tool_call("mnemosyne_affect", {})
+    out = HaderachProvider().handle_tool_call("haderach_affect", {})
     assert "requires" in out
 
 
 def test_emotion_reports_neutral_without_db():
     # No DB initialized: state must still be reported (recent affects empty).
-    out = MnemosyneProvider().handle_tool_call("mnemosyne_emotion", {})
+    out = HaderachProvider().handle_tool_call("haderach_emotion", {})
     assert "AFFECT STATE" in out
     assert "valence=50.0" in out
     assert "neutral" in out

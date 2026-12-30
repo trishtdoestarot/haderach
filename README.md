@@ -1,8 +1,9 @@
-# Mnemosyne
+# Haderach
 
 **A PostgreSQL-backed, LLM-free memory provider plugin for Hermes agents.**
 
-Named for the Titaness of memory. Mnemosyne gives any Hermes profile
+Named for the Kwisatz Haderach — the being of total, unbroken recall.
+Haderach gives any Hermes profile
 durable, verifiable memory without calling a second LLM: deterministic
 recall, hash-chained transcript integrity, provenance-gated writes, and
 pre-compression checkpoints that pair with Hermes-LCM as the lossy context
@@ -21,14 +22,14 @@ no agent-specific identity, no hardcoded credentials, no hardcoded paths.
    up.
 2. **Append-only integrity.** Transcript chunks are hash-chained
    (`hash = sha256(content)`, `prev_hash` links the chain). Tampering and
-   re-ordering are detectable by walking the chain — `python -m mnemosyne verify`.
+   re-ordering are detectable by walking the chain — `python -m haderach verify`.
 3. **Provenance at the write boundary.** Per *"Agents Don't Just Agree,
    They Remember"* (arXiv:2607.10526), self-improving agents that write
    user claims to memory amplify sycophancy across sessions — a saved note
    still more than doubles downstream failure, and 38.8% of saved notes
    state the claim with *more* authority than the user gave it. Controls
    belong on what agents **write**, not just what they say. Every
-   `mnemosyne_remember` write passes the commit gate, which normalizes
+   `haderach_remember` write passes the commit gate, which normalizes
    `source / status / scope / tier` and assigns an honest veracity score.
    The gate never vetoes: it holds risky promotions and reports why.
 4. **LCM-aware.** The full transcript is checkpointed to Postgres *before*
@@ -41,7 +42,7 @@ no agent-specific identity, no hardcoded credentials, no hardcoded paths.
 6. **The memory is a graph, not just a search index.** Stored memories
    sit in a Hierarchical Navigable Small World graph (Malkov & Yashunin,
    arXiv:1603.09320) where layer-0 edges are the associative links between
-   experiences. `mnemosyne_associate` traverses those edges deterministically
+   experiences. `haderach_associate` traverses those edges deterministically
    — reflection without a model in the loop. The graph is a derived,
    rebuildable cache over Postgres: losing it costs speed, never data.
 
@@ -58,22 +59,22 @@ LCM (lcm.db)       = transcript corpus (lossy, fast, session-scoped)
 
 ```bash
 # 1. Database (any PostgreSQL; pgvector optional)
-createdb mnemosyne
+createdb haderach
 
 # 2. Install
-pip install hermes-mnemosyne        # or: pip install -e .
+pip install hermes-haderach        # or: pip install -e .
 pip install psycopg2-binary
 
 # 3. Credentials via environment (never hardcoded)
-export MNEMOSYNE_DB_HOST=localhost
-export MNEMOSYNE_DB_PORT=5432
-export MNEMOSYNE_DB_NAME=mnemosyne
-export MNEMOSYNE_DB_USER=postgres
-export MNEMOSYNE_DB_PASSWORD=...    # legacy POSTGRES_* vars also honored
+export HADERACH_DB_HOST=localhost
+export HADERACH_DB_PORT=5432
+export HADERACH_DB_NAME=haderach
+export HADERACH_DB_USER=postgres
+export HADERACH_DB_PASSWORD=...    # legacy POSTGRES_* vars also honored
 
 # 4. Activate in your Hermes profile config.yaml
 #    memory:
-#      provider: mnemosyne
+#      provider: haderach
 ```
 
 Schema self-migrates on first connect — tables are created idempotently,
@@ -84,25 +85,25 @@ to deterministic text search otherwise).
 
 | Tool | Purpose |
 |---|---|
-| `mnemosyne_remember` | Persist a durable memory. Commit gate normalizes provenance (source/status/scope/tier → veracity). Optional `supersedes: <id>` links the new memory as replacement; near-duplicates are flagged, never rewritten. |
-| `mnemosyne_recall` | Hybrid search: text + semantic (pgvector → HNSW → cosine, fused via RRF), with supersession annotations, open-conflict report, and fall-through to verbatim hash-chained transcript chunks. |
-| `mnemosyne_associate` | Navigate the memory graph FROM a stored memory id — deterministic associative recall ("what is connected to this experience?"). LLM-free. |
-| `mnemosyne_state` | Table counts + embedded count + HNSW graph stats + full hash-chain integrity verification. |
-| `mnemosyne_affect` | Record an affect observation and shift PAD state (valence/arousal/dominance, 0-100). Explicit `pad_deltas`/`stress`/`focus` always apply; otherwise a keyword heuristic derives the shift. Persists in Postgres and biases recall via affective warp. |
-| `mnemosyne_emotion` | Report current affective state (PAD + emergent emotion) and recent affect observations. |
+| `haderach_remember` | Persist a durable memory. Commit gate normalizes provenance (source/status/scope/tier → veracity). Optional `supersedes: <id>` links the new memory as replacement; near-duplicates are flagged, never rewritten. |
+| `haderach_recall` | Hybrid search: text + semantic (pgvector → HNSW → cosine, fused via RRF), with supersession annotations, open-conflict report, and fall-through to verbatim hash-chained transcript chunks. |
+| `haderach_associate` | Navigate the memory graph FROM a stored memory id — deterministic associative recall ("what is connected to this experience?"). LLM-free. |
+| `haderach_state` | Table counts + embedded count + HNSW graph stats + full hash-chain integrity verification. |
+| `haderach_affect` | Record an affect observation and shift PAD state (valence/arousal/dominance, 0-100). Explicit `pad_deltas`/`stress`/`focus` always apply; otherwise a keyword heuristic derives the shift. Persists in Postgres and biases recall via affective warp. |
+| `haderach_emotion` | Report current affective state (PAD + emergent emotion) and recent affect observations. |
 
 ## CLI
 
 ```bash
-python -m mnemosyne verify                    # verify every session's chunk chain
-python -m mnemosyne verify --session <id>     # verify one session
-python -m mnemosyne state                     # counts + chain summary (JSON)
+python -m haderach verify                    # verify every session's chunk chain
+python -m haderach verify --session <id>     # verify one session
+python -m haderach state                     # counts + chain summary (JSON)
 ```
 
 Example output:
 
 ```
-MNEMOSYNE STATE (provider=mnemosyne)
+HADERACH STATE (provider=haderach)
   memories: 42 | sessions: 7 | chunks: 183 | affects: 12
   hash chain: 7 ok / 0 failed
   integrity: VERIFIED
@@ -127,7 +128,7 @@ removal, and scope broadening.
 
 ## Honcho comparison
 
-| | Honcho | Mnemosyne |
+| | Honcho | Haderach |
 |---|---|---|
 | Recall | LLM dialectic agent (deriver) | Deterministic SQL + optional vectors |
 | External dependency | Honcho API/deriver stack | PostgreSQL only |
@@ -136,19 +137,19 @@ removal, and scope broadening.
 | Offline operation | No (backend required) | Yes |
 | Cost per recall | Tokens + latency | ~0 (one SQL round-trip) |
 
-Honcho is still useful as a peer-context layer; Mnemosyne replaces the
+Honcho is still useful as a peer-context layer; Haderach replaces the
 *durable storage + recall* role. They compose.
 
 ## Repository layout
 
 ```
-hermes-mnemosyne/
+hermes-haderach/
 ├── plugin.yaml               # Hermes plugin metadata + config schema
 ├── pyproject.toml
 ├── LICENSE                   # MIT
-├── mnemosyne/
+├── haderach/
 │   ├── __init__.py           # package + register(ctx) entrypoint
-│   ├── provider.py           # MnemosyneProvider (memory provider impl)
+│   ├── provider.py           # HaderachProvider (memory provider impl)
 │   ├── gate.py               # commit gate (A.L.I.A. v56, generalized)
 │   ├── chunking.py           # sha256 / rough_token_count / split_into_chunks
 │   ├── integrity.py          # hash-chain verification (pure + DB)
@@ -172,12 +173,12 @@ hermes-mnemosyne/
 ## Roadmap
 
 - [x] Local fastembed embeddings on the write path (semantic recall, still LLM-free)
-- [x] HNSW navigable memory graph (`mnemosyne/hnsw.py`, pure Python) + `mnemosyne_associate`
+- [x] HNSW navigable memory graph (`haderach/hnsw.py`, pure Python) + `haderach_associate`
 - [x] Conflict & supersession: declared `supersedes` links, auto near-duplicate flagging, recall annotations, open-conflict auto-pull
-- [x] Associative plasticity — activation-based reinforcement: co-recall and graph traversal strengthen paths (Hebbian layer, LLM-free; `associations` table; `MNEMOSYNE_ASSOC=false` to disable)
-- [x] Affective state (PAD) + resonance feedback — ported from the Lilith plugin, opt-in (`mnemosyne/affect.py`; durable `pad_state` table; affective warp on recall; `MNEMOSYNE_AFFECT=false` to disable auto mechanisms)
+- [x] Associative plasticity — activation-based reinforcement: co-recall and graph traversal strengthen paths (Hebbian layer, LLM-free; `associations` table; `HADERACH_ASSOC=false` to disable)
+- [x] Affective state (PAD) + resonance feedback — ported from the Lilith plugin, opt-in (`haderach/affect.py`; durable `pad_state` table; affective warp on recall; `HADERACH_AFFECT=false` to disable auto mechanisms)
 - [ ] Loop/novelty detection on the recall side
-- [ ] `mnemosyne export` / `mnemosyne import` for migration between agents
+- [ ] `haderach export` / `haderach import` for migration between agents
 - [ ] CI (GitHub Actions: pytest + a Postgres service container)
 
 ## Provenance
@@ -218,10 +219,10 @@ agent memory. Cited here and in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 **Algorithms and infrastructure**
 - HNSW: *"Efficient and robust approximate nearest neighbor search using
   Hierarchical Navigable Small World graphs"* — Malkov & Yashunin,
-  arXiv:1603.09320. Implemented in `mnemosyne/hnsw.py` (pure Python,
+  arXiv:1603.09320. Implemented in `haderach/hnsw.py` (pure Python,
   deterministic seeding).
 - Reciprocal Rank Fusion — Cormack, Clarke & Buettcher, SIGIR 2009.
-  `RRF_K = 60` in `mnemosyne/recall.py`.
+  `RRF_K = 60` in `haderach/recall.py`.
 - Embeddings: `nomic-ai/nomic-embed-text-v1.5` (Nomic AI, 768d) via
   fastembed (Qdrant) on ONNX Runtime — local encoder, no generator in the
   recall path.
@@ -232,7 +233,7 @@ agent memory. Cited here and in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 - Roman Gelembjuk, *"Where and How AI Self-Consciousness Could Emerge"* —
   https://gelembjuk.com/blog/post/where-and-how-ai-self-consciousness-could-emerge/
   Memory systems whose records are selected by associative links within a
-  memory graph; the HNSW layer-0 edge set + `mnemosyne_associate` is the
+  memory graph; the HNSW layer-0 edge set + `haderach_associate` is the
   concrete instantiation of that mechanism here.
 
 **Internal prior work**

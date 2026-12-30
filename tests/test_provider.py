@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import pytest
 
-from mnemosyne import MnemosyneProvider, __version__
-from mnemosyne.identity import load_soul, system_prompt_block
+from haderach import HaderachProvider, __version__
+from haderach.identity import load_soul, system_prompt_block
 
 
 @pytest.fixture
 def provider():
-    return MnemosyneProvider()
+    return HaderachProvider()
 
 
 def test_version():
@@ -21,7 +21,7 @@ def test_version():
 
 
 def test_provider_identity(provider):
-    assert provider.name == "mnemosyne"
+    assert provider.name == "haderach"
     assert provider.pre_compress_checkpoint_api_version == 2
 
 
@@ -29,12 +29,12 @@ def test_tool_schemas_shape(provider):
     schemas = provider.get_tool_schemas()
     names = {s["name"] for s in schemas}
     assert names == {
-        "mnemosyne_remember",
-        "mnemosyne_recall",
-        "mnemosyne_associate",
-        "mnemosyne_state",
-        "mnemosyne_affect",
-        "mnemosyne_emotion",
+        "haderach_remember",
+        "haderach_recall",
+        "haderach_associate",
+        "haderach_state",
+        "haderach_affect",
+        "haderach_emotion",
     }
     for s in schemas:
         assert "description" in s
@@ -47,7 +47,7 @@ def test_unknown_tool(provider):
 
 
 def test_remember_requires_topic_and_content(provider):
-    out = provider.handle_tool_call("mnemosyne_remember", {"topic": "x"})
+    out = provider.handle_tool_call("haderach_remember", {"topic": "x"})
     assert "requires" in out
 
 
@@ -56,9 +56,9 @@ def test_system_prompt_block_without_soul(tmp_path):
     # (Passing an explicit path keeps this hermetic regardless of the
     # machine's own Hermes install.)
     block = system_prompt_block(tmp_path)
-    assert "MNEMOSYNE" in block
+    assert "HADERACH" in block
     assert "PostgreSQL" in block
-    assert "mnemosyne_remember" in block
+    assert "haderach_remember" in block
 
 
 def test_system_prompt_block_with_soul(tmp_path):
@@ -82,7 +82,7 @@ def test_system_prompt_block_with_soul(tmp_path):
     block = system_prompt_block(tmp_path)
     assert "My name is Kira" in block
     assert "pointer, not a diary" not in block  # soul prose, not a constant
-    assert "mnemosyne_recall" in block
+    assert "haderach_recall" in block
 
 
 def test_load_soul_missing(tmp_path):

@@ -1,4 +1,4 @@
-"""Tests for the HNSW navigable memory graph (mnemosyne.hnsw).
+"""Tests for the HNSW navigable memory graph (haderach.hnsw).
 
 Pure — no DB, no network, no model. Correctness is checked against
 brute-force cosine ground truth, which is the exact reference tier.
@@ -9,9 +9,9 @@ import random
 
 import pytest
 
-from mnemosyne import recall as R
-from mnemosyne.embeddings import cosine_similarity, normalize
-from mnemosyne.hnsw import HnswIndex
+from haderach import recall as R
+from haderach.embeddings import cosine_similarity, normalize
+from haderach.hnsw import HnswIndex
 
 
 def _corpus(n: int, dim: int, seed: int = 7):
@@ -219,20 +219,20 @@ def test_recall_memories_dispatch_uses_hnsw_tier():
 
 
 def test_hnsw_disabled_env():
-    """MNEMOSYNE_HNSW=false => provider._hnsw_enabled() is False."""
+    """HADERACH_HNSW=false => provider._hnsw_enabled() is False."""
     import os
 
-    from mnemosyne.provider import MnemosyneProvider
+    from haderach.provider import HaderachProvider
 
-    p = MnemosyneProvider()
-    old = os.environ.get("MNEMOSYNE_HNSW")
+    p = HaderachProvider()
+    old = os.environ.get("HADERACH_HNSW")
     try:
-        os.environ["MNEMOSYNE_HNSW"] = "false"
+        os.environ["HADERACH_HNSW"] = "false"
         assert p._hnsw_enabled() is False
-        os.environ["MNEMOSYNE_HNSW"] = "auto"
+        os.environ["HADERACH_HNSW"] = "auto"
         assert p._hnsw_enabled() is True
     finally:
         if old is None:
-            os.environ.pop("MNEMOSYNE_HNSW", None)
+            os.environ.pop("HADERACH_HNSW", None)
         else:
-            os.environ["MNEMOSYNE_HNSW"] = old
+            os.environ["HADERACH_HNSW"] = old

@@ -1,4 +1,4 @@
--- Mnemosyne canonical schema.
+-- Haderach canonical schema.
 -- Idempotent: safe to re-run. Self-migration adds columns on first connect
 -- (see db.py), mirroring the A.L.I.A. "schema self-adds on first connect"
 -- behavior.
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS idx_chunks_session_seq ON chunks (session_id, seq);
 
 -- Memories: provenance-gated durable facts (the commit-gated write path).
--- source/status/scope/tier/veracity are normalized by mnemosyne.gate.
+-- source/status/scope/tier/veracity are normalized by haderach.gate.
 -- embedding_json = canonical local embedding (JSONB, portable, Phase 2).
 CREATE TABLE IF NOT EXISTS memories (
     id SERIAL PRIMARY KEY,

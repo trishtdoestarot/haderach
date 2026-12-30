@@ -1,6 +1,6 @@
 """Identity layer: read the host profile's soul.md pointer at runtime.
 
-Mnemosyne does NOT hardcode agent identity. Instead it follows the
+Haderach does NOT hardcode agent identity. Instead it follows the
 layering model used by existing Hermes deployments:
 
     soul.md            = pointer  (identity constants, small, stable)
@@ -83,17 +83,17 @@ def system_prompt_block(
     soul = load_soul(profile_home)
     if soul is None:
         return (
-            "=== MEMORY (MNEMOSYNE) ===\n"
+            "=== MEMORY (HADERACH) ===\n"
             "Durable memory lives in PostgreSQL: `memories` (provenance-gated facts),\n"
             "`sessions` + `chunks` (hash-chained transcripts), `affects` (optional life layer).\n"
-            "Use mnemosyne_remember to persist, mnemosyne_recall to retrieve,\n"
-            "mnemosyne_state to check integrity. Query memory rather than guessing from context."
+            "Use haderach_remember to persist, haderach_recall to retrieve,\n"
+            "haderach_state to check integrity. Query memory rather than guessing from context."
         )
     constants = (soul["identity_constants"] or soul["text"]).strip()[:max_chars]
     return (
-        "=== MEMORY (MNEMOSYNE) ===\n"
+        "=== MEMORY (HADERACH) ===\n"
         "Identity record (pointer — the database is the continuity):\n"
         f"{constants}\n"
         "For anything not listed above, query the memory module:\n"
-        "mnemosyne_recall / mnemosyne_state. Do not guess from context."
+        "haderach_recall / haderach_state. Do not guess from context."
     )
