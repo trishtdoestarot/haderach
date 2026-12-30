@@ -15,8 +15,8 @@ embeddings being present.
 
 Storage: vectors are stored in ``memories.embedding_json`` (JSONB —
 portable, works on vanilla Postgres) and, when the pgvector extension
-is available, mirrored into ``memories.embedding`` (vector(768),
-indexed search). JSONB is the canonical copy.
+is available, mirrored into ``memories.embedding`` (vector, width =
+``configured_dim()``; indexed search). JSONB is the canonical copy.
 """
 from __future__ import annotations
 
@@ -31,6 +31,17 @@ DEFAULT_DIM = 768
 # related query/memory pairs score >= ~0.51, unrelated pairs <= ~0.44.
 # Tune via MNEMOSYNE_COSINE_FLOOR if your corpus behaves differently.
 DEFAULT_COSINE_FLOOR = float(os.getenv("MNEMOSYNE_COSINE_FLOOR", "0.48"))
+
+def configured_dim() -> int:
+    """The embedding dimension this deployment uses — single source of
+    truth shared by the embedder and the DDL (``db.self_migrate`` adds the
+    pgvector column at this width, so the column always matches the model).
+    Default 768 (nomic-embed-text-v1.5); override with ``MNEMOSYNE_EMBED_DIM``
+    to match a different local model."""
+    try:
+        return max(1, int(os.getenv("MNEMOSYNE_EMBED_DIM", str(DEFAULT_DIM))))
+    except (TypeError, ValueError):
+        return DEFAULT_DIM
 
 DEFAULT_CACHE_DIR = (
     os.getenv("MNEMOSYNE_EMBED_CACHE")
@@ -83,7 +94,7 @@ class EmbeddingService:
         self.model_name = model_name or os.getenv("MNEMOSYNE_EMBED_MODEL", DEFAULT_MODEL)
         # "auto" (default) = use if available; "true" = require; "false" = never
         self.enabled = (enabled or os.getenv("MNEMOSYNE_EMBED", "auto")).strip().lower()
-        self.dimension = dimension or int(os.getenv("MNEMOSYNE_EMBED_DIM", str(DEFAULT_DIM)))
+        self.dimension = dimension or configured_dim()
         self._model = None
         self._loaded = False
         self._load_failed = False

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .config import Config
+from .embeddings import configured_dim
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 
@@ -74,7 +75,8 @@ class Database:
             try:
                 cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
                 cur.execute(
-                    "ALTER TABLE memories ADD COLUMN IF NOT EXISTS embedding vector(768);"
+                    "ALTER TABLE memories ADD COLUMN IF NOT EXISTS "
+                    f"embedding vector({configured_dim()});"
                 )
                 conn.commit()
                 self.vector_enabled = True

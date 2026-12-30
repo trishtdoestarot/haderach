@@ -51,15 +51,31 @@ def _rows_to_dicts(rows, cols) -> List[Dict[str, Any]]:
     return [dict(zip(cols, row)) for row in rows]
 
 
+def _like_escape(value: str) -> str:
+    """Escape ILIKE metacharacters so a query matches them literally —
+    a user's ``%`` / ``_`` / ``\\`` in the query are data, not wildcards."""
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
+def _like_pattern(value: str) -> str:
+    """A case-insensitive substring ILIKE pattern for ``value`` (escaped)."""
+    return f"%{_like_escape(value)}%"
+
+
 def recall_memories_text(conn, query: str, limit: int = 5) -> List[Dict[str, Any]]:
     """Text recall across provenance-gated memories, ranked by veracity."""
     cur = conn.cursor()
-    like = f"%{query}%"
+    like = _like_pattern(query)
     cur.execute(
         f"""
         SELECT {", ".join(_MEM_COLS)}
         FROM memories
-        WHERE topic ILIKE %s OR content ILIKE %s
+        WHERE topic ILIKE %s ESCAPE '\\' OR content ILIKE %s ESCAPE '\\'
         ORDER BY veracity DESC, ts DESC
         LIMIT %s;
         """,
@@ -252,13 +268,13 @@ def recall_transcript_chunks(
     of a summary. Deterministic ILIKE, no LLM.
     """
     cur = conn.cursor()
-    like = f"%{query}%"
+    like = _like_pattern(query)
     cur.execute(
         """
         SELECT s.hermes_session_id, c.seq, c.hash, c.content
         FROM chunks c
         JOIN sessions s ON s.id = c.session_id
-        WHERE c.content ILIKE %s
+        WHERE c.content ILIKE %s ESCAPE '\\'
         ORDER BY s.ts DESC, c.seq DESC
         LIMIT %s;
         """,
@@ -392,8 +408,8 @@ def recall_affects(conn, kind: Optional[str] = None, label: Optional[str] = None
         where.append("kind = %s")
         params.append(kind)
     if label:
-        where.append("label ILIKE %s")
-        params.append(f"%{label}%")
+        where.append("label ILIKE %s ESCAPE '\\'")
+        params.append(_like_pattern(label))
     clause = (" WHERE " + " AND ".join(where)) if where else ""
     cur.execute(
         f"""
