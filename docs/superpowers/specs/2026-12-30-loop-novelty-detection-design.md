@@ -35,9 +35,9 @@ Phase 4's write-side plasticity.
 - No LLM anywhere in the path (invariant).
 - No auto-suppression by default — commit-gate philosophy: flag, never
   rewrite. Damping is an explicit env opt-in.
-- Cross-session loop detection: v1 scopes "recent" to the same
-  `hermes_session_id`. The table is global (fidelity), the comparison
-  window is per-session.
+- Cross-session semantics are not a separate feature — the comparison
+  scope is user-configurable (Honcho-style): per-session or global
+  (across all sessions of the agent), see `MNEMOSYNE_LOOP_SCOPE`.
 - TTL/pruning of `recall_events`: deferred (personal-corpus scale; a
   follow-up if the table grows).
 
@@ -115,18 +115,30 @@ needed — same pattern as `affect.py`):
   `_rrf_score / (1 + count)` and re-sort (only used when the dampen env
   is on; count = number of recent events that surfaced that id).
 - SQL helpers (cursor-in, provider calls): `record_event(...)`,
-  `recent_events(cur, session_id, k)`.
+  `recent_events(cur, scope, session_id, window, max_age_hours)` —
+  `scope="session"` filters on `hermes_session_id`, `scope="global"`
+  spans all sessions (Honcho-style); `max_age_hours > 0` adds
+  `ts > now() - make_interval(hours => n)`; then `ORDER BY ts DESC
+  LIMIT window`.
 
 ### 3. Configuration (module constants + env overrides, `MNEMOSYNE_*` convention)
 
 | Env | Default | Meaning |
 |---|---|---|
 | `MNEMOSYNE_LOOP` | `true` | master switch (annotations + loop-break + log) |
+| `MNEMOSYNE_LOOP_SCOPE` | `session` | `session` = only same-`hermes_session_id` events; `global` = Honcho-style, all sessions of the agent (cross-session loop/novelty) |
+| `MNEMOSYNE_LOOP_MAX_AGE_HOURS` | `24` | time bound on the "recent" window (both scopes); `0` = unbounded. Keeps cross-session comparisons from spanning stale history |
 | `MNEMOSYNE_LOOP_QUERY_SIM` | `0.85` | min query similarity for a loop |
 | `MNEMOSYNE_LOOP_OVERLAP` | `0.50` | min Jaccard overlap of result sets |
-| `MNEMOSYNE_LOOP_WINDOW` | `8` | recent same-session events considered |
+| `MNEMOSYNE_LOOP_WINDOW` | `8` | max recent events considered (after the age filter) |
 | `MNEMOSYNE_NOVEL_LIMIT` | `5` | max items in the `novel` section |
 | `MNEMOSYNE_LOOP_DAMPEN` | `false` | opt-in soft re-rank of seen hits |
+
+The full behavior is user-configurable via these env vars (no code
+changes), in the same posture as Phase 4's τ/β and the existing
+`MNEMOSYNE_ASSOC` / `MNEMOSYNE_AFFECT` switches. `mnemosyne state`
+reports the effective loop-layer config (enabled, scope, thresholds,
+window, age bound) so the active behavior is inspectable, not assumed.
 
 Defaults are starting points, not shipped guesses: loop firing on a real
 re-ask is the acceptance test, thresholds are env-tunable (same posture
@@ -137,7 +149,8 @@ as Phase 4's τ/β).
 Inside the existing `with self._db.connection() as conn:` block, after the
 Phase 4/5 blocks and only when `query` is non-empty and `loop.enabled()`:
 
-1. `recent = L.recent_events(cur, hermes_session_id, window)`.
+1. `recent = L.recent_events(cur, scope, hermes_session_id, window,
+   max_age)` — scope/age from the env config.
 2. `loop, reasons = L.detect_loop(recent, norm, qvec, cur_ids)` and
    `new, seen = L.novelty_stats(cur_ids, union_of_recent_ids)`.
 3. **Only when the loop fires**: fetch a wider pool —
@@ -168,6 +181,8 @@ and before rendering. The event log is written once, after all of it.
 - detect_loop: fires on similar query + high overlap; not on different
   query; not on low overlap; boundary values at the thresholds; reasons
   name the offending event.
+- recent_events: scope `session` vs `global` (assert the WHERE clause),
+  age-bound applied / `0` = unbounded, window cap after filtering.
 - novelty_stats new/seen counts; pick_novel dedupe vs. seen union + cap.
 - dampen_ranked ordering + determinism (ties by id).
 - `MNEMOSYNE_LOOP=false` → `enabled()` false.
@@ -195,6 +210,12 @@ and before rendering. The event log is written once, after all of it.
 
 ## Builder's calls (settled, not agreed)
 
+- Default `MNEMOSYNE_LOOP_SCOPE` is `session` (conservative — avoids
+  false-positive loops spanning unrelated past sessions); `global`
+  (Honcho-style cross-session) is a one-line env flip. Tricia can veto
+  the default at approval.
+- Default `MNEMOSYNE_LOOP_MAX_AGE_HOURS=24` keeps "recent" bounded even
+  in global scope; `0` disables the time bound for full-history mode.
 - Event table stores the query embedding when available (paraphrase
   robustness) — chosen over text-only comparison.
 - Empty result sets: recorded with `memory_ids='{}'`, novelty 0/0,
