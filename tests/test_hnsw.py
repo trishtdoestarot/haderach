@@ -140,6 +140,26 @@ def test_stats_and_roundtrip():
     assert orig == cloned
 
 
+def test_json_roundtrip_preserves_search():
+    """A real json.dumps/loads cycle stringifies dict keys; from_dict must
+    coerce node ids back to int so the rehydrated graph still navigates."""
+    import json
+
+    items = _corpus(n=25, dim=12)
+    idx = HnswIndex(m=6, ef_construction=32).build_from(items)
+    payload = json.loads(json.dumps(idx.to_dict(include_vectors=True)))
+    rehydrated = HnswIndex.from_dict(payload)
+    assert rehydrated.size == 25
+    # node-id keys must be ints again, not JSON strings
+    assert all(isinstance(k, int) for k in rehydrated.nodes)
+    assert all(isinstance(k, int) for k in rehydrated._neighbors)
+    # and the rehydrated graph navigates identically to the original
+    q = items[0][1]
+    orig = [nid for _d, nid in idx.search(q, k=5, ef=128)]
+    got = [nid for _d, nid in rehydrated.search(q, k=5, ef=128)]
+    assert got == orig
+
+
 def test_recall_memories_hnsw_floor_and_order():
     """recall.recall_memories_hnsw: exact order/completeness of the ANN
     hits (floor off) and floor filtering (floor on)."""

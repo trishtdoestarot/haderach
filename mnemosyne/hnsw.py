@@ -46,6 +46,16 @@ from .embeddings import cosine_similarity
 Hit = Tuple[float, Any]
 
 
+def _coerce_id(key: Any) -> Any:
+    """Coerce a JSON-stringified node id back to int when it is a plain
+    integer (memory ids are ints; ``json`` stringifies object keys on a
+    round-trip). Non-numeric ids pass through unchanged, so string ids and
+    int ids both survive a serialize/deserialize cycle consistently."""
+    if isinstance(key, str) and key.isdigit():
+        return int(key)
+    return key
+
+
 class HnswIndex:
     """A navigable small-world graph over (node_id -> vector) items.
 
@@ -299,15 +309,19 @@ class HnswIndex:
         vectors = d.get("vectors")
         if vectors:
             for k, v in vectors.items():
-                idx.nodes[k] = [float(x) for x in v]
+                idx.nodes[_coerce_id(k)] = [float(x) for x in v]
         elif items:
             for node_id, vector in items:
                 idx.nodes[node_id] = [float(x) for x in vector]
-        idx.levels = {k: v for k, v in d.get("levels", {}).items()}
+        idx.levels = {
+            _coerce_id(k): v for k, v in d.get("levels", {}).items()
+        }
         idx._neighbors = {
-            k: {int(l): v for l, v in layers.items()}
+            _coerce_id(k): {
+                int(l): [_coerce_id(n) for n in v] for l, v in layers.items()
+            }
             for k, layers in d.get("neighbors", {}).items()
         }
-        idx.entry = d.get("entry")
+        idx.entry = _coerce_id(d.get("entry"))
         idx.max_layer = d.get("max_layer", -1)
         return idx
