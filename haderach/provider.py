@@ -36,6 +36,7 @@ from . import recall as R
 from . import associations as A
 from . import affect as F
 from . import loom as L
+from . import loop as LP
 from .chunking import split_into_chunks
 from .config import Config
 from .db import Database
@@ -556,9 +557,16 @@ class HaderachProvider(MemoryProvider):
                 prefix = L.select_identity_prefix(conn, loom_cfg.prefix_limit)
                 mem_ids = [m["id"] for m in memories if m.get("id") is not None]
                 assoc: List[Dict[str, Any]] = []
-                if hnsw_index is not None:
+                # Parity: ensure the navigable graph exists even on the pgvector
+                # (indexed) path, where vector search is served by SQL and
+                # hnsw_index is None. ensure_hnsw returns a derived in-process
+                # cache, so building it here changes no durable state.
+                loom_graph = hnsw_index
+                if loom_graph is None and self.embedder.is_available():
+                    loom_graph = self.ensure_hnsw(conn)
+                if loom_graph is not None and mem_ids:
                     assoc = L.associative_neighbors(
-                        hnsw_index,
+                        loom_graph,
                         mem_ids,
                         (lambda ids: self._fetch_docs_by_ids(conn, ids)),
                         limit=loom_cfg.assoc_limit,
@@ -580,6 +588,93 @@ class HaderachProvider(MemoryProvider):
                     resonance_floor=loom_cfg.resonance_floor,
                     last_swap_action=loom_action,
                 )
+            # Loop/novelty detection (recall-side history layer): classify
+            # this recall against recent recall_events — a same-session repeat
+            # is a stuck loop; the same query/hits in other sessions is a
+            # recurring topic. Annotates novelty, breaks loops with the best
+            # UNSEEN items + pivot hint, and appends to the durable event log.
+            # Deterministic, no LLM, fail-open; off via HADERACH_LOOP=false.
+            loop_cfg = LP.LoopConfig.from_env()
+            loop_verdict: Optional[Dict[str, Any]] = None
+            if loop_cfg.enabled and query:
+                try:
+                    qvec: Optional[List[float]] = None
+                    if self.embedder.is_available():
+                        qvec = self.embedder.embed_one(query)
+                    surfaced_ids = [
+                        m["id"] for m in memories if m.get("id") is not None
+                    ]
+                    cur_loop = conn.cursor()
+                    recent_same = LP.recent_events(
+                        cur_loop,
+                        self._session_id or "",
+                        window=loop_cfg.window,
+                        max_age_hours=loop_cfg.max_age_hours,
+                    )
+                    recent_other: List[Dict[str, Any]] = []
+                    if loop_cfg.scope == "global":
+                        recent_other = LP.recent_events(
+                            cur_loop,
+                            self._session_id or "",
+                            window=loop_cfg.window,
+                            max_age_hours=loop_cfg.max_age_hours,
+                            other_sessions=True,
+                        )
+                    cur_norm = LP.normalize_query(query)
+                    kind, reasons = LP.classify(
+                        recent_same, recent_other, cur_norm, qvec, surfaced_ids,
+                        loop_cfg,
+                    )
+                    recent_union: List[int] = [
+                        i for ev in (recent_same + recent_other)
+                        for i in (ev.get("memory_ids") or [])
+                    ]
+                    n_new, n_seen = LP.novelty_stats(surfaced_ids, recent_union)
+                    novel: List[Dict[str, Any]] = []
+                    if kind != "none":
+                        # Loop-break: best unseen items from a wider pool.
+                        pool = R.recall_memories(
+                            conn,
+                            query,
+                            embedder=self.embedder
+                            if self.embedder.is_available()
+                            else None,
+                            limit=limit * 4,
+                            vector_indexed=vector_indexed,
+                            hnsw=hnsw_index,
+                            fetch_docs=(
+                                (lambda ids: self._fetch_docs_by_ids(conn, ids))
+                                if hnsw_index
+                                else None
+                            ),
+                        )
+                        novel = LP.pick_novel(pool, recent_union, loop_cfg.novel_limit)
+                    if loop_cfg.dampen and recent_union:
+                        seen_counts: Dict[int, int] = {}
+                        for i in recent_union:
+                            seen_counts[i] = seen_counts.get(i, 0) + 1
+                        memories = LP.dampen_ranked(memories, seen_counts)
+                    LP.record_event(
+                        cur_loop,
+                        self._session_id or "",
+                        query,
+                        cur_norm,
+                        surfaced_ids,
+                        kind,
+                        reasons,
+                        n_new,
+                        n_seen,
+                        embedding=qvec,
+                    )
+                    loop_verdict = {
+                        "kind": kind,
+                        "reasons": reasons,
+                        "novel_new": n_new,
+                        "novel_seen": n_seen,
+                        "novel": novel,
+                    }
+                except Exception:
+                    pass  # loop layer never blocks recall (fail-open)
             sessions = R.recall_sessions(conn, limit=5)
 
         out: List[str] = []
@@ -640,6 +735,32 @@ class HaderachProvider(MemoryProvider):
             )
             if loom_status["current_threads"]:
                 out.append("active threads: " + "; ".join(loom_status["current_threads"]))
+        if loop_verdict:
+            if loop_verdict["novel_seen"] > 0:
+                out.append(
+                    f"({loop_verdict['novel_seen']} of these already "
+                    f"surfaced recently; {loop_verdict['novel_new']} new)"
+                )
+            if loop_verdict["kind"] != "none":
+                out.append(f"--- LOOP DETECTED ({loop_verdict['kind']}) ---")
+                for r in loop_verdict["reasons"]:
+                    out.append(f"  {r}")
+                out.append(
+                    "  you've already seen these — pivot: try haderach_associate "
+                    "from a returned memory, or rephrase; unseen items below"
+                )
+                if loop_verdict["novel"]:
+                    out.append("--- NOVEL (not seen recently) ---")
+                    for m in loop_verdict["novel"]:
+                        out.append(
+                            f"[{m['veracity']}] {m['topic']} (source={m['source']} "
+                            f"status={m['status']} scope={m['scope']})\n  {m['content'][:300]}"
+                        )
+                else:
+                    out.append(
+                        "--- NOVEL (not seen recently) ---\n  (nothing unseen "
+                        "ranked in the wider pool — rephrase to break the loop)"
+                    )
         if transcript_hits:
             out.append("--- TRANSCRIPT (verbatim, hash-chained) ---")
             for t in transcript_hits:
@@ -834,6 +955,32 @@ class HaderachProvider(MemoryProvider):
         lines.append(
             f"  reinforced paths: {assoc_total} association pair(s) "
             f"(activation-based plasticity, LLM-free)"
+        )
+        # Loop/novelty layer: effective config + event log volume.
+        loop_cfg = LP.LoopConfig.from_env()
+        loop_events = 0
+        loop_kinds: Dict[str, int] = {}
+        try:
+            with self._db.connection() as conn2:
+                cur4 = conn2.cursor()
+                cur4.execute("SELECT COUNT(*) FROM recall_events;")
+                loop_events = cur4.fetchone()[0]
+                cur4.execute(
+                    "SELECT loop_kind, COUNT(*) FROM recall_events "
+                    "GROUP BY loop_kind ORDER BY loop_kind;"
+                )
+                loop_kinds = {row[0]: row[1] for row in cur4.fetchall()}
+        except Exception:
+            pass  # table absent until next migrate — config still reported
+        lines.append(
+            f"  loop/novelty layer: enabled={loop_cfg.enabled} "
+            f"scope={loop_cfg.scope} qsim>={loop_cfg.query_sim} "
+            f"overlap>={loop_cfg.overlap} window={loop_cfg.window} "
+            f"max_age_h={loop_cfg.max_age_hours} dampen={loop_cfg.dampen}"
+        )
+        lines.append(
+            f"  recall_events: {loop_events} logged "
+            f"(kinds: {', '.join(f'{k}={v}' for k, v in sorted(loop_kinds.items())) or 'none yet'})"
         )
         for t in assoc_top:
             lines.append(

@@ -128,6 +128,30 @@ CREATE TABLE IF NOT EXISTS loom_state (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Recall events: durable loop/novelty detection log (recall-side history).
+-- Append-only; the recall path stays a pure function of the query — this is
+-- the *memory of what has already been surfaced*. Each event stores the raw +
+-- normalized query, the query embedding when available (paraphrase-robust
+-- similarity), the returned memory ids, and the verdicts — the log is
+-- self-explaining and the detection logic stays re-derivable. A same-session
+-- repeat is a "stuck" loop (session); the same query/hits in OTHER sessions
+-- is a recurring topic (cross_session). v1 keeps events unpruned (fidelity).
+CREATE TABLE IF NOT EXISTS recall_events (
+    id SERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+    hermes_session_id TEXT NOT NULL,
+    query TEXT NOT NULL,
+    query_norm TEXT NOT NULL,
+    embedding_json JSONB,
+    memory_ids INTEGER[] NOT NULL DEFAULT '{}',
+    loop_kind TEXT NOT NULL DEFAULT 'none',
+    loop_reasons TEXT[] NOT NULL DEFAULT '{}',
+    novelty_new INTEGER NOT NULL DEFAULT 0,
+    novelty_seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_recall_events_session_ts
+    ON recall_events (hermes_session_id, ts DESC);
+
 -- Optional life-layer tables (used by companion-style agents; harmless if unused).
 CREATE TABLE IF NOT EXISTS dreams (
     id SERIAL PRIMARY KEY,
