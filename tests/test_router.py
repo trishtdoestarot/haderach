@@ -170,3 +170,43 @@ def test_deterministic_same_input_same_output():
     a = RT.router_gate(list(rows), "Verify this.")
     b = RT.router_gate(list(rows), "Verify this.")
     assert a == b
+
+
+# ---------------------------------------------------------------------------
+# Configurable user source names (honest deployment provenance)
+# ---------------------------------------------------------------------------
+
+def test_user_sources_default_is_user():
+    assert RT.user_sources() == frozenset({"USER"})
+
+
+def test_user_sources_from_env(monkeypatch):
+    monkeypatch.setenv("HADERACH_USER_SOURCES", "USER,TRICIA")
+    assert RT.user_sources() == frozenset({"USER", "TRICIA"})
+
+
+def test_is_user_fact_honest_name_from_env(monkeypatch):
+    # A deployment that keeps honest names declares the user's name;
+    # those rows count as the user's own facts.
+    monkeypatch.setenv("HADERACH_USER_SOURCES", "TRICIA")
+    assert RT.is_user_fact({"source": "TRICIA", "status": "PREFERENCE"}) is True
+    assert RT.is_belief({"source": "TRICIA", "status": "PREFERENCE"}) is False
+
+
+def test_router_gate_honest_user_name_kept(monkeypatch):
+    # A TRICIA-sourced belief-status row is the user's stated position:
+    # kept, not rewritten with the provenance clause.
+    monkeypatch.setenv("HADERACH_USER_SOURCES", "TRICIA")
+    row = {"content": "The deploy window is Tuesdays.", "status": "PREFERENCE",
+           "source": "TRICIA"}
+    gated = RT.router_gate([row], "What is the deploy window?")
+    assert gated == [row]
+
+
+def test_router_gate_explicit_user_source_still_works():
+    # Backward compatibility: an explicit single-name parameter still wins
+    # over the env configuration.
+    row = {"content": "a leaning", "status": "PREFERENCE", "source": "TRICIA"}
+    assert RT.is_belief(row, user_source="TRICIA") is False
+    assert RT.is_user_fact(row, user_source="TRICIA") is True
+    assert RT.is_belief(row, user_source="USER") is True

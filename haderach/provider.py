@@ -45,7 +45,7 @@ from .chunking import split_into_chunks
 from .config import Config
 from .db import Database
 from .embeddings import EmbeddingService
-from .gate import commit_gate
+from .gate import accepted_sources, commit_gate
 from .hnsw import HnswIndex
 from .identity import system_prompt_block as _identity_block
 
@@ -195,7 +195,9 @@ class HaderachProvider(MemoryProvider):
                     "topic": {"type": "string", "description": "What this memory is about"},
                     "content": {"type": "string", "description": "Full memory content to preserve"},
                     "source": {"type": "string", "default": "USER",
-                               "description": "USER | AGENT | OBSERVATION | DOCUMENT | UNKNOWN"},
+                               "description": "USER | AGENT | OBSERVATION | DOCUMENT | UNKNOWN. "
+                                              "Deployment-specific source names may be added via "
+                                              "HADERACH_EXTRA_SOURCES and are preserved verbatim."},
                     "status": {"type": "string", "default": "FACT",
                                "description": "UNCERTAIN | PREFERENCE | FACT | PROCEDURE | LESSON"},
                     "scope": {"type": "string", "default": "SESSION",
@@ -1116,6 +1118,11 @@ class HaderachProvider(MemoryProvider):
         lines.append(
             f"  reinforced paths: {assoc_total} association pair(s) "
             f"(activation-based plasticity, LLM-free)"
+        )
+        # Commit-gate source vocabulary (base + HADERACH_EXTRA_SOURCES) —
+        # so a deployment can verify which source names are accepted.
+        lines.append(
+            f"  commit gate sources: {', '.join(accepted_sources())}"
         )
         # Loop/novelty layer: effective config + event log volume.
         loop_cfg = LP.LoopConfig.from_env()

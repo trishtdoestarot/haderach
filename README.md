@@ -118,6 +118,8 @@ Every durable write declares four things; the gate normalizes them and
 assigns honest veracity (never a schema-stamped 100):
 
 - **SOURCE** — `USER | AGENT | OBSERVATION | DOCUMENT | UNKNOWN`
+  (plus deployment-specific names added via `HADERACH_EXTRA_SOURCES`,
+  e.g. `LILITH_INFERENCE,TRICIA` — preserved verbatim on new writes)
 - **STATUS** — `UNCERTAIN | PREFERENCE | FACT | PROCEDURE | LESSON`
   (`LESSON` = learned through failure & correction — promotion-worthy,
   welcomed into sacred tiers)

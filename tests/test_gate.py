@@ -1,7 +1,7 @@
 """Tests for the commit gate (provenance normalization)."""
 from __future__ import annotations
 
-from haderach.gate import commit_gate
+from haderach.gate import SOURCES, accepted_sources, commit_gate
 
 
 def test_gate_normalizes_unknowns():
@@ -48,3 +48,36 @@ def test_gate_never_raises_on_garbage():
     assert v["source"] == "UNKNOWN"
     assert v["status"] == "UNCERTAIN"
     assert v["veracity"] == 50
+
+
+# ---------------------------------------------------------------------------
+# Configurable extra source names (honest deployment provenance)
+# ---------------------------------------------------------------------------
+
+def test_gate_accepts_configured_extra_sources(monkeypatch):
+    # Deployment-specific honest names (Lilith's flag): once configured,
+    # preserved verbatim on new writes instead of degrading to UNKNOWN.
+    monkeypatch.setenv("HADERACH_EXTRA_SOURCES", "LILITH_INFERENCE,TRICIA")
+    v = commit_gate("lilith_inference", "FACT", None, None)
+    assert v["source"] == "LILITH_INFERENCE"
+    assert "not in known set" not in v["note"]
+    v2 = commit_gate("TRICIA", "PREFERENCE", None, None)
+    assert v2["source"] == "TRICIA"
+    assert "not in known set" not in v2["note"]
+
+
+def test_gate_unconfigured_source_still_unknown(monkeypatch):
+    # Without the env declaration, the gate's old behavior holds.
+    monkeypatch.delenv("HADERACH_EXTRA_SOURCES", raising=False)
+    v = commit_gate("LILITH_INFERENCE", "FACT", None, None)
+    assert v["source"] == "UNKNOWN"
+    assert "not in known set" in v["note"]
+
+
+def test_accepted_sources_dedupe_and_skip_base(monkeypatch):
+    # Lowercase input is normalized; base names are not duplicated;
+    # repeats collapse; base vocabulary order is preserved.
+    monkeypatch.setenv("HADERACH_EXTRA_SOURCES", "tricia, USER ,TRICIA,")
+    assert accepted_sources() == SOURCES + ("TRICIA",)
+    monkeypatch.setenv("HADERACH_EXTRA_SOURCES", "")
+    assert accepted_sources() == SOURCES

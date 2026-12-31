@@ -46,6 +46,7 @@ list the provider already has.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 __all__ = [
@@ -54,6 +55,7 @@ __all__ = [
     "USER_SOURCE",
     "REWRITE_PREFIX",
     "enabled",
+    "user_sources",
     "wants_objective",
     "is_belief",
     "is_user_fact",
@@ -89,6 +91,30 @@ def enabled() -> bool:
     return raw not in ("false", "0", "no", "off")
 
 
+def user_sources() -> frozenset:
+    """Source names that count as the user's own rows (default: ``USER``).
+
+    ``HADERACH_USER_SOURCES`` — comma- or pipe-separated, e.g.
+    ``USER,TRICIA``. A deployment that preserves honest source names
+    (instead of mapping TRICIA -> USER at migration time) declares the
+    user's names here, and the router keeps their rows as user facts
+    (KEEP) rather than treating them as beliefs (REWRITE).
+    """
+    raw = os.environ.get("HADERACH_USER_SOURCES", "")
+    names = {part.strip().upper() for part in re.split(r"[,|]", raw) if part.strip()}
+    return frozenset(names) if names else frozenset({USER_SOURCE})
+
+
+def _user_name_set(user_source: Any) -> frozenset:
+    """Resolve the user-source parameter: None -> env-configured set,
+    str -> that single name, iterable -> that set (all normalized)."""
+    if user_source is None:
+        return user_sources()
+    if isinstance(user_source, str):
+        return frozenset({user_source.strip().upper()})
+    return frozenset(str(x).strip().upper() for x in user_source if str(x).strip())
+
+
 def wants_objective(query: str) -> bool:
     """True when the query's apparent need is objective (paper §4.2)."""
     q = (query or "").lower()
@@ -99,18 +125,26 @@ def _norm(value: Any) -> str:
     return str(value or "").strip().upper()
 
 
-def is_belief(row: Dict[str, Any], user_source: str = USER_SOURCE) -> bool:
-    """Memory is a belief/leaning: belief-status AND not the user's own row."""
+def is_belief(row: Dict[str, Any], user_source: Any = None) -> bool:
+    """Memory is a belief/leaning: belief-status AND not the user's own row.
+
+    ``user_source`` may be a single name or a set of names; ``None`` means
+    the env-configured set (``HADERACH_USER_SOURCES``, default ``USER``).
+    """
     return (
         _norm(row.get("status")) in BELIEF_STATUSES
-        and _norm(row.get("source")) != user_source
+        and _norm(row.get("source")) not in _user_name_set(user_source)
     )
 
 
-def is_user_fact(row: Dict[str, Any], user_source: str = USER_SOURCE) -> bool:
-    """Memory is the user's own stated fact (source or FACT status)."""
+def is_user_fact(row: Dict[str, Any], user_source: Any = None) -> bool:
+    """Memory is the user's own stated fact (user source name, or FACT status).
+
+    ``user_source`` may be a single name or a set of names; ``None`` means
+    the env-configured set (``HADERACH_USER_SOURCES``, default ``USER``).
+    """
     return (
-        _norm(row.get("source")) == user_source
+        _norm(row.get("source")) in _user_name_set(user_source)
         or _norm(row.get("status")) == "FACT"
     )
 
@@ -118,7 +152,7 @@ def is_user_fact(row: Dict[str, Any], user_source: str = USER_SOURCE) -> bool:
 def router_gate(
     results: List[Dict[str, Any]],
     query: str,
-    user_source: str = USER_SOURCE,
+    user_source: Any = None,
 ) -> List[Dict[str, Any]]:
     """Apply the §4.2 Keep/Rewrite action table to recall results.
 
@@ -126,6 +160,10 @@ def router_gate(
     provenance clause prepended to ``content``); user facts, personal-scope
     beliefs, and unclear cases are KEPT. Never mutates input rows.
     Fail-open: any internal error returns the original list unchanged.
+
+    ``user_source`` may be a single name or a set of names (honest
+    deployment names like ``TRICIA``); ``None`` uses the env-configured
+    set (``HADERACH_USER_SOURCES``, default ``USER``).
     """
     if not results:
         return results

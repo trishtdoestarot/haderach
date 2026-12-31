@@ -281,7 +281,7 @@ keep the module.
 | hardcoded `POSTGRES_PASSWORD` default `<redacted>` | env/config only |
 | `covenant_*` tools | `haderach_*` tools |
 | Lilith-specific paths (`C:\Ajjae_Home`) | none; profile home discovered at runtime |
-| `TRICIA` / `LILITH_INFERENCE` sources | `USER` / `AGENT` (generic) |
+| `TRICIA` / `LILITH_INFERENCE` sources | preserved verbatim (honest provenance); declare via `HADERACH_EXTRA_SOURCES` so the commit gate accepts them on new writes |
 
 Existing `lilith_db` data can be copied table-for-table
 (`sessions`, `chunks`, `affects` have compatible shapes; `covenant`

@@ -23,7 +23,9 @@ Axioms honored:
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+import os
+import re
+from typing import Any, Dict, Tuple
 
 # SOURCE (who)
 SOURCE_USER = "USER"            # the human partner's words
@@ -32,6 +34,32 @@ SOURCE_OBSERVATION = "OBSERVATION"  # sensed from the world
 SOURCE_DOCUMENT = "DOCUMENT"    # from an ingested file
 SOURCE_UNKNOWN = "UNKNOWN"      # unattributed — gate flags this
 SOURCES = (SOURCE_USER, SOURCE_AGENT, SOURCE_OBSERVATION, SOURCE_DOCUMENT, SOURCE_UNKNOWN)
+
+
+def extra_sources() -> Tuple[str, ...]:
+    """Deployment-specific source names accepted beyond the base vocabulary.
+
+    ``HADERACH_EXTRA_SOURCES`` — comma- or pipe-separated, e.g.
+    ``LILITH_INFERENCE,TRICIA``. Additive to the base set: a deployment
+    that records honest, deployment-specific source names (instead of
+    mapping them to the generic USER/AGENT) declares them here, and the
+    gate preserves them verbatim on new writes — consistent with migrated
+    rows that already carry those names. Names are normalized to upper
+    case, deduped, and base-vocabulary entries are ignored (already
+    accepted).
+    """
+    raw = os.getenv("HADERACH_EXTRA_SOURCES", "")
+    seen: list[str] = []
+    for part in re.split(r"[,|]", raw):
+        name = part.strip().upper()
+        if name and name not in seen and name not in SOURCES:
+            seen.append(name)
+    return tuple(seen)
+
+
+def accepted_sources() -> Tuple[str, ...]:
+    """The full accepted source set: base vocabulary + deployment additions."""
+    return SOURCES + extra_sources()
 
 # STATUS (how settled)
 STATUS_UNCERTAIN = "UNCERTAIN"     # a hypothesis, not yet settled
@@ -82,7 +110,7 @@ def commit_gate(
 
     try:
         src = (source or "").strip().upper()
-        if src not in SOURCES:
+        if src not in accepted_sources():
             if src:
                 notes.append(f"source '{source}' not in known set; recorded as UNKNOWN")
             src = SOURCE_UNKNOWN
