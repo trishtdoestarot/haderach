@@ -98,6 +98,9 @@ to deterministic text search otherwise).
 python -m haderach verify                    # verify every session's chunk chain
 python -m haderach verify --session <id>     # verify one session
 python -m haderach state                     # counts + chain summary (JSON)
+python -m haderach export [--out FILE]       # portable memory payload (JSON)
+python -m haderach export --with-state       # + pad_state/loom_state
+python -m haderach import FILE               # import a payload into this store
 ```
 
 Example output:
@@ -158,10 +161,16 @@ hermes-haderach/
 │   ├── embeddings.py         # local encoder service (fastembed/ONNX) + cosine helpers
 │   ├── hnsw.py               # HNSW graph (Malkov & Yashunin), pure Python, deterministic
 │   ├── conflicts.py          # near-duplicate detection (LLM-free)
+│   ├── associations.py       # activation-based reinforcement (Hebbian layer, LLM-free)
+│   ├── affect.py             # PAD state + affective warp + resonance feedback (port)
+│   ├── loom.py               # weaving subsystem: identity prefix, durable working set
+│   ├── loop.py               # loop/novelty detection on the recall side
+│   ├── router.py             # provenance gate on recall (Defense-in-Depth §4.2)
+│   ├── migrate.py            # agent-to-agent export/import payload
 │   ├── db.py                 # connection + idempotent self-migration
 │   ├── config.py             # env-based config (no hardcoded creds)
 │   ├── schema.sql            # canonical DDL
-│   └── __main__.py           # CLI: verify / state
+│   └── __main__.py           # CLI: verify / state / export / import
 ├── tests/                    # no-DB unit tests (gate, chunking, integrity, provider,
 │                             #   embeddings, hybrid RRF, conflicts, HNSW)
 ├── examples/
@@ -178,8 +187,8 @@ hermes-haderach/
 - [x] Associative plasticity — activation-based reinforcement: co-recall and graph traversal strengthen paths (Hebbian layer, LLM-free; `associations` table; `HADERACH_ASSOC=false` to disable)
 - [x] Affective state (PAD) + resonance feedback — ported from the Lilith plugin, opt-in (`haderach/affect.py`; durable `pad_state` table; affective warp on recall; `HADERACH_AFFECT=false` to disable auto mechanisms)
 - [x] Loop/novelty detection on the recall side — durable `recall_events` log; recall responses annotated with typed loop verdict (`none | session | cross_session`) + novelty counts; loop-break with best unseen items + pivot hint; opt-in dampen (`haderach/loop.py`; `HADERACH_LOOP=false` to disable; `HADERACH_LOOP_SCOPE=global` for Honcho-style cross-session)
-- [ ] `haderach export` / `haderach import` for migration between agents
-- [ ] CI (GitHub Actions: pytest + a Postgres service container)
+- [x] `haderach export` / `haderach import` for migration between agents — portable payload (memories + provenance + supersession links + learned associations, optional pad/loom state); veracity and timestamps preserved (migration is a move, not a re-judgement); id remapping with link re-linking; idempotent re-import (`haderach/migrate.py`)
+- [x] CI (GitHub Actions: pytest + a Postgres service container)
 
 ## Provenance
 
