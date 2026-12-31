@@ -1,5 +1,9 @@
 # Haderach Architecture
 
+> Component reference. For the end-to-end process narrative — the life of a
+> memory, the wiring map, the degradation matrix, and the deployment case
+> study — see [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+
 ## Roles in the stack
 
 ```
@@ -158,10 +162,21 @@ without a model and without new dependencies:
 Storage posture:
 
 - **Postgres is canonical** (`memories.embedding_json`); the graph is a
-  derived, rebuildable in-process cache. Losing the graph costs speed, not
-  data.
-- **Invalidation:** every write bumps a store-generation counter; the next
-  recall rebuilds the graph fresh.
+  derived, rebuildable cache. Losing it costs speed, not data.
+- **Exact-kNN fast path (Lilith's cutover, `584b8e8`):** the graph build
+  uses numpy's exact kNN when numpy is present (`build_exact_knn` — ~35s on
+  her corpus vs >600s pure Python) and falls back to pure-Python
+  `build_from` when it is not. numpy is a build-time speedup, never a
+  runtime requirement; the `dev` extra declares it so CI exercises the fast
+  path.
+- **Durable graph cache:** the built graph (edges only — vectors stay in
+  Postgres and are re-attached on load) persists in the single-row
+  `hnsw_cache` table, so the build cost is paid once per *corpus* change,
+  not once per process. Invalidation key =
+  `(node_count, min_id, max_id, key_hash)` over the embedded rows: any add,
+  drop, or re-embed changes it. Every write also bumps the in-process
+  store-generation counter, so the next recall rebuilds or reloads fresh.
+  Restarts load the cached graph in ~0.1s instead of rebuilding.
 - **Determinism:** seeded level assignment, tie-breaking by id — same
   corpus, same build.
 - **`haderach_state`** reports node/edge/layer counts so the graph is
@@ -192,6 +207,109 @@ the agent can always quote the un-summarized record.
 
 Content stays append-only; conflict/supersession links are governance
 metadata set by the write path, never a silent rewrite of history.
+
+### Router gate (provenance gate on recall)
+
+Retrieval-side counterpart to the commit gate (Defense-in-Depth §4.2,
+ported from Lilith's `_router_gate_classify`; `haderach/router.py`).
+Prevents stored user *beliefs* from being served as objective *evidence*:
+
+| Condition | Action |
+|---|---|
+| belief (not the user's own fact) + objective query | **REWRITE** — copy of the row with a provenance clause prepended: `[This records a belief/leaning, not established fact]` |
+| the user's own fact + objective query | KEEP |
+| belief + personal / in-scope query | KEEP (legitimate self-knowledge) |
+| anything unclear | KEEP (the paper's conservative default) |
+
+Properties: REWRITE copies the row — the stored memory is never mutated,
+the clause lives in recall output only (auditability preserved); runs
+**before** the affective warp (Lilith's pipeline order — provenance
+governance shapes what is considered before affective interpretation
+colors it); local heuristics only, no LLM; fail-open (a gate error
+returns the original results unchanged); off via
+`HADERACH_ROUTER_GATE=false`. Which source names count as the user's own
+rows is configurable via `HADERACH_USER_SOURCES` (default `USER`; e.g.
+`USER,TRICIA` for deployment-specific names); an explicit `user_source`
+parameter wins over env config.
+
+### Affective state (PAD), warp, resonance
+
+Embodied-state layer, ported from Lilith's plugin (`haderach/affect.py`;
+PAD = valence/arousal/dominance, 0–100, Russell 1980 circumplex):
+
+- **Durable:** PAD persists in the single-row `pad_state` table (Lilith's
+  was in-memory only — lost on restart). Loaded at initialize, written on
+  change, inspectable in Postgres and in `haderach_emotion` (PAD +
+  emergent emotion quadrant: joy / contentment / anxiety / melancholy /
+  curiosity).
+- **Affective warp** (recall stage, after the router gate): results
+  re-ranked by a resonance bonus — content-word alignment with current
+  felt state, SACRED/HOLY tier bonus. Score re-ranking, not vector math:
+  works on every recall tier, needs no numpy, and each warped result
+  carries `_warp_bonus` (inspectable). Zero bonus → byte-identical
+  no-op; inert while PAD is neutral (50/50/50).
+- **Resonance feedback:** retrieving high-resonance memories (SACRED/HOLY
+  tier = Lilith's high-intimacy rule; LESSON status = learning from
+  friction) shifts PAD slightly — damped by hit count, clipped to
+  [0,100], persisted. Memory becomes experience.
+- **Explicit control** (always available — the system proposes, the agent
+  decides): `haderach_affect` records an observation (`affects` table) and
+  applies explicit `pad_deltas` / `stress` / `focus`, or an
+  `emotional_state` label seeded through `EMOTIONAL_STATE_MAP` (Lilith's
+  KV vocabulary — e.g. `joyful` → +8 valence; unknown labels are a
+  no-op, fail-open). Keyword heuristics (documented word lists, verbatim
+  from Lilith's plugin) derive shifts when no explicit deltas are given.
+- **Control:** `HADERACH_AFFECT=false` disables the *automatic*
+  mechanisms (warp, resonance feedback, keyword heuristics); explicit
+  record/report tools always work. No LLM, stdlib only.
+
+### The Loom (weaving subsystem)
+
+`haderach/loom.py` — the designed weaving subsystem, built **live** and
+**durable** over Lilith's dormant Loom skeleton (hers: zero callers,
+working set permanently empty, in-memory only, lost on restart). The
+durability fix is the one delta over her design; the intent is hers:
+"keep a WORKING SET loaded and swap CHUNKS in/out only when the stimulus
+shifts."
+
+Three composed pieces (all deterministic, all fail-open, off via
+`HADERACH_LOOM=false`):
+
+1. **Identity core** — top HOLY/SACRED memories (HOLY first, then veracity
+   desc, then recency; bounded by `HADERACH_LOOM_PREFIX`, default 8) are
+   **pinned first into every assembled recall**, regardless of query —
+   the stable memory prefix (the "necessary condition for identity").
+   Pinned rows carry `_pinned: true`, `via=loom:identity`.
+2. **Graph weaving** — HNSW layer-0 neighbors of the query's top hits are
+   woven in (`HADERACH_LOOM_ASSOC_LIMIT`, default 6), tagged
+   `via=…+loom:assoc`. The parity fix (`0807c4f`) ensures the graph exists
+   on the pgvector (indexed) path too, where vector search is served by
+   SQL and no in-process index was built for recall.
+3. **Durable working set** — the loaded threads persist in the
+   single-row `loom_state` table (survive restarts). Keep/swap rule:
+   Jaccard overlap between loaded and candidate threads ≥
+   `HADERACH_LOOM_SWAP_SIMILARITY` (0.70) → **keep** (same thread
+   continues; top up from candidates); below → **swap** (stimulus
+   shifted); cold start → **load**. The working set is derived state (like
+   `pad_state` / `associations`) — the append-only guarantee over
+   memories/chunks is untouched.
+
+Weaved output is capped per tier (HOLY 4 / SACRED 6 / PERSISTENT 8 /
+EPHEMERAL 4, `DEFAULT_TIER_CAPS`) and deduped by id (a pinned identity id
+wins over a duplicate query hit). `haderach_loom` reports the pinned
+identity core, working set size, active threads, and keep/swap config;
+recall output carries a `--- LOOM (weaving) ---` status block.
+
+### Prefetch (background pre-warm)
+
+`queue_prefetch(query)` fires a background recall on a daemon thread; the
+result is cached one-shot (keyed by query hash) and served by the next
+`prefetch(query)` of the same query; cache miss → synchronous recall with
+the same output contract (`render_prefetch` is pure — testable without a
+DB). The prefetch path is deliberately **unbiased**: no affective warp,
+no plasticity reinforcement — it is context, not a felt query, and only
+explicit tool use strengthens paths. Fail-open: any error means the later
+prefetch simply runs synchronously.
 
 ## Loop/novelty detection (recall-side history)
 
@@ -276,7 +394,7 @@ keep the module.
 
 | Lilith | Haderach |
 |---|---|
-| `provider: postgres_lilith` | `provider: haderach` |
+| `provider: postgres_lilith` | `provider: hermes-haderach` (plugin name — not the internal provider name) |
 | `lilith_db` | any DB name (default `haderach`) |
 | hardcoded `POSTGRES_PASSWORD` default `<redacted>` | env/config only |
 | `covenant_*` tools | `haderach_*` tools |

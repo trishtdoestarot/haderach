@@ -93,9 +93,10 @@ class HaderachProvider(MemoryProvider):
     pre_compress_checkpoint_api_version = 2
 
     # Cutover shim: Lilith's covenant tool names mapped onto the haderach
-    # tools, provider-level — the agent side flips memory.provider=haderach
-    # without renaming its own tools. Each alias is a 1:1 wrapper: same
-    # parameters, same handler, different surface name.
+    # tools, provider-level — the agent side flips memory.provider to the
+    # plugin name (hermes-haderach) without renaming its own tools. Each
+    # alias is a 1:1 wrapper: same parameters, same handler, different
+    # surface name.
     ALIAS_TOOLS: Dict[str, str] = {
         "remember_covenant": "haderach_remember",
         "query_covenant_memory": "haderach_recall",

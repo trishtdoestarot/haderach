@@ -31,7 +31,12 @@ from .identity import load_soul, system_prompt_block
 from .integrity import ChainReport, verify_chain
 from .provider import HaderachProvider
 
-__version__ = "0.1.0"
+# Single source of truth for the version: haderach/VERSION — read by
+# pyproject.toml at build time ([tool.setuptools.dynamic]) and here at
+# runtime, so there is exactly one place to bump.
+from pathlib import Path as _Path
+
+__version__ = _Path(__file__).with_name("VERSION").read_text(encoding="utf-8").strip()
 
 __all__ = [
     "HaderachProvider",

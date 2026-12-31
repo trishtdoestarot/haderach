@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-haderach"
-version = "0.1.0"
+dynamic = ["version"]
 description = "PostgreSQL-backed, LLM-free memory provider plugin for Hermes agents: hash-chained integrity, provenance-gated writes, LCM-checkpoint-aware."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -32,8 +32,13 @@ semantic = ["fastembed>=0.9", "onnxruntime>=1.17"]
 [tool.setuptools]
 packages = ["haderach"]
 
+[tool.setuptools.dynamic]
+# Single source of truth: haderach/VERSION (plain version file — no import
+# at build time, so PEP 517 isolated builds don't need the runtime deps).
+version = {file = "haderach/VERSION"}
+
 [tool.setuptools.package-data]
-haderach = ["*.sql"]
+haderach = ["*.sql", "VERSION"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

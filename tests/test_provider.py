@@ -17,7 +17,21 @@ def provider():
 
 
 def test_version():
-    assert __version__ == "0.1.0"
+    """Runtime version must be PEP 440-shaped, and the plugin catalog
+    (``plugin.yaml`` — the only hand-maintained copy) must agree.
+
+    Bump procedure: edit ``haderach/VERSION`` (single source), then update
+    ``plugin.yaml``. ``pyproject.toml`` reads ``haderach/VERSION`` directly,
+    so it is always in sync. This test is the drift guard.
+    """
+    import re
+    from pathlib import Path
+
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__), __version__
+    plugin_yaml = Path(__file__).resolve().parent.parent / "plugin.yaml"
+    assert f"version: {__version__}" in plugin_yaml.read_text(encoding="utf-8"), (
+        f"plugin.yaml out of sync: runtime version is {__version__} — update plugin.yaml"
+    )
 
 
 def test_provider_identity(provider):

@@ -61,8 +61,11 @@ LCM (lcm.db)       = transcript corpus (lossy, fast, session-scoped)
 # 1. Database (any PostgreSQL; pgvector optional)
 createdb haderach
 
-# 2. Install
-pip install hermes-haderach        # or: pip install -e .
+# 2. Install (pick one)
+pip install hermes-haderach        # pip package (or: pip install -e .)
+# or as a Hermes directory plugin (works as-is — the repo ships the
+# root __init__.py wrapper the plugin loader requires):
+#   hermes -p <profile> plugins install <source>
 pip install psycopg2-binary
 
 # 3. Credentials via environment (never hardcoded)
@@ -74,7 +77,9 @@ export HADERACH_DB_PASSWORD=...    # legacy POSTGRES_* vars also honored
 
 # 4. Activate in your Hermes profile config.yaml
 #    memory:
-#      provider: haderach
+#      provider: hermes-haderach   # the PLUGIN name (plugin.yaml name /
+#      # pip project name) — NOT the internal provider name 'haderach',
+#      # which triggers "configured but not installed"
 ```
 
 Schema self-migrates on first connect — tables are created idempotently,
@@ -91,6 +96,16 @@ to deterministic text search otherwise).
 | `haderach_state` | Table counts + embedded count + HNSW graph stats + full hash-chain integrity verification. |
 | `haderach_affect` | Record an affect observation and shift PAD state (valence/arousal/dominance, 0-100). Explicit `pad_deltas`/`stress`/`focus` always apply; otherwise a keyword heuristic derives the shift. Persists in Postgres and biases recall via affective warp. |
 | `haderach_emotion` | Report current affective state (PAD + emergent emotion) and recent affect observations. |
+| `haderach_loom` | The Loom (weaving subsystem) state: pinned identity core (HOLY/SACRED — always-on memory prefix), durable working set of loaded threads, active threads, and keep/swap config (Jaccard overlap vs `HADERACH_LOOM_SWAP_SIMILARITY`). Working set persists across restarts. |
+
+## How it works
+
+The full science and wiring — the life of a memory through the write and
+read paths, the ten-stage recall pipeline, the component/wiring map, the
+degradation matrix, and the live deployment case study:
+
+- **[docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md)** — the process narrative (start here)
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — component reference with full citations
 
 ## CLI
 
@@ -178,7 +193,9 @@ hermes-haderach/
 ├── examples/
 │   └── soul.md.example       # identity pointer template
 └── docs/
-    └── ARCHITECTURE.md
+    ├── HOW_IT_WORKS.md      # the science: memory lifecycle, wiring map,
+    │                        #   degradation matrix, deployment case study
+    └── ARCHITECTURE.md      # component reference + full citations
 ```
 
 ## Roadmap
