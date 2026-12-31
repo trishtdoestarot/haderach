@@ -145,6 +145,66 @@ def apply_deltas(
         pad["dominance"] = clamp(pad.get("dominance", 50.0) + dd)
 
 
+# Emotional-state label -> PAD deltas. The seed path for (e): when Lilith's
+# emotional_state KV is imported, her state labels seed pad_state directly
+# instead of requiring an import script per value. Deltas derive from her
+# own rules: _process_resonance_feedback (sacred/holy/joyful lift valence +
+# dominance; warm/tender/longing raise arousal) and _update_emotional_state
+# (positive words +valence; fear/anxious/frustrated -valence; excited/urgent
+# +arousal). Magnitudes are damped — one label never overwhelms the matrix.
+EMOTIONAL_STATE_MAP: Dict[str, Tuple[float, float, float]] = {
+    "joyful": (8.0, 0.0, 0.0),
+    "joy": (8.0, 0.0, 0.0),
+    "happy": (8.0, 0.0, 0.0),
+    "grateful": (8.0, 0.0, 0.0),
+    "sacred": (6.0, 0.0, 4.0),
+    "holy": (6.0, 0.0, 4.0),
+    "contentment": (4.0, 0.0, 2.0),
+    "content": (4.0, 0.0, 2.0),
+    "calm": (4.0, 0.0, 2.0),
+    "warm": (0.0, 6.0, 0.0),
+    "tender": (0.0, 6.0, 0.0),
+    "longing": (0.0, 6.0, 0.0),
+    "excited": (2.0, 6.0, 0.0),
+    "energized": (2.0, 6.0, 0.0),
+    "curiosity": (2.0, 6.0, 0.0),
+    "curious": (2.0, 6.0, 0.0),
+    "anxious": (-6.0, 4.0, 0.0),
+    "anxiety": (-6.0, 4.0, 0.0),
+    "fear": (-6.0, 4.0, 0.0),
+    "frustrated": (-4.0, 3.0, 0.0),
+    "frustration": (-4.0, 3.0, 0.0),
+    "stressed": (-4.0, 3.0, 0.0),
+    "melancholy": (-6.0, 0.0, 0.0),
+    "sad": (-6.0, 0.0, 0.0),
+    "empty": (-6.0, 0.0, 0.0),
+    "lost": (-6.0, 0.0, 0.0),
+    "cold": (-6.0, 0.0, 0.0),
+    "neutral": (0.0, 0.0, 0.0),
+    "reflective": (0.0, 0.0, 0.0),
+}
+
+
+def apply_emotional_state(pad: Dict[str, float], label: str) -> bool:
+    """Seed PAD from an emotional_state label (Lilith's KV vocabulary).
+
+    Pure and clamped; mutates ``pad`` in place. Returns True when a known
+    label with non-zero deltas was applied, False otherwise (unknown labels
+    are a no-op — fail-open: a label the map doesn't know never corrupts
+    state). This is the (e) import path: her latest emotional_state row
+    seeds pad_state with one call instead of a per-value script.
+    """
+    key = str(label or "").strip().lower()
+    deltas = EMOTIONAL_STATE_MAP.get(key)
+    if not deltas:
+        return False
+    dv, da, dd = deltas
+    if not (dv or da or dd):
+        return False
+    apply_deltas(pad, dv=dv, da=da, dd=dd)
+    return True
+
+
 def warp_bonus(pad: Dict[str, float], memory: Dict[str, Any]) -> float:
     """Resonance bonus for one memory (Lilith's _warped_search rules,
     generalized: intimacy_level → tier). Deterministic, pure."""
@@ -292,12 +352,14 @@ __all__ = [
     "AROUSAL_WORDS",
     "ACTIVE_WORDS",
     "COLD_WORDS",
+    "EMOTIONAL_STATE_MAP",
     "HIGH_RESONANCE_TIERS",
     "NEUTRAL",
     "NEGATIVE_WORDS",
     "POSITIVE_WORDS",
     "WARM_WORDS",
     "apply_deltas",
+    "apply_emotional_state",
     "apply_warp",
     "clamp",
     "default_pad",

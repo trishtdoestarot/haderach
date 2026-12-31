@@ -35,6 +35,7 @@ logger = logging.getLogger("HADERACH")
 from . import recall as R
 from . import associations as A
 from . import affect as F
+from . import router as RT
 from . import loom as L
 from . import loop as LP
 from .chunking import split_into_chunks
@@ -215,6 +216,8 @@ class HaderachProvider(MemoryProvider):
                              "description": "Optional explicit shifts, e.g. {\"valence\": 5, \"arousal\": -2, \"dominance\": 3}"},
                     "stress": {"type": "number", "description": "Optional absolute stress level 0-100"},
                     "focus": {"type": "number", "description": "Optional absolute focus level 0-100"},
+                    "emotional_state": {"type": "string",
+                             "description": "Optional emotional-state label (joyful, warm, anxious, melancholy, sacred, holy, ...). Seeds PAD via the ported label map — the (e) import path for Lilith's emotional_state KV. Applied on top of pad_deltas."},
                 },
             },
             {
@@ -517,6 +520,22 @@ class HaderachProvider(MemoryProvider):
                     return {"id": row[0], "topic": row[1], "ts": row[2]} if row else None
 
                 R.annotate_supersession(memories, _fetch_mem)
+                # (b) Router Gate (Defense-in-Depth §4.2, ported from
+                # Lilith's _router_gate_classify): beliefs offered against an
+                # objective query are rewritten with a provenance clause so
+                # stored user leanings can't masquerade as evidence. Runs
+                # BEFORE the affective warp (Lilith's pipeline order);
+                # local heuristics only; fail-open; off via
+                # HADERACH_ROUTER_GATE=false.
+                router_rewritten = 0
+                if memories and RT.enabled():
+                    before = memories
+                    memories = RT.router_gate(memories, query)
+                    router_rewritten = sum(
+                        1
+                        for g, b in zip(memories, before)
+                        if g is not b
+                    )
                 # Phase 5: affective warp — memories aligned with the
                 # agent's current felt state rank higher; contradictory
                 # ones recede. No-op (byte-identical) when PAD is neutral
@@ -680,6 +699,11 @@ class HaderachProvider(MemoryProvider):
         out: List[str] = []
         if memories:
             out.append(f"--- MEMORIES ({len(memories)}) ---")
+            if router_rewritten:
+                out.append(
+                    f"router gate: {router_rewritten} belief(s) flagged as "
+                    "leaning, not established fact (objective query)"
+                )
             for m in memories:
                 if m.get("_pinned"):
                     via = " [PINNED identity] via=loom:identity"
@@ -1024,9 +1048,17 @@ class HaderachProvider(MemoryProvider):
         stress = args.get("stress")
         focus = args.get("focus")
         pad = self._pad_state()
+        # (e) emotional_state label seed (Lilith's KV vocabulary): known
+        # labels shift PAD via the ported map, applied BEFORE any explicit
+        # deltas (explicit always wins / stacks on top).
+        emo_label = str(args.get("emotional_state") or "").strip()
+        emo_applied = False
+        if emo_label and F.enabled():
+            emo_applied = F.apply_emotional_state(pad, emo_label)
         # Auto-detect (keyword heuristic) only when the agent gave no
         # explicit state and auto mechanisms are enabled.
-        auto = not pad_deltas and stress is None and focus is None and F.enabled()
+        auto = not pad_deltas and stress is None and focus is None \
+            and not emo_applied and F.enabled()
         dv = da = 0.0
         with self._db.connection() as conn:
             cur = conn.cursor()
@@ -1052,6 +1084,10 @@ class HaderachProvider(MemoryProvider):
         ]
         if auto:
             lines.append(f"  (auto-detect heuristic from text: dv={dv:+.1f} da={da:+.1f})")
+        if emo_applied:
+            lines.append(f"  (emotional_state seed '{emo_label}' applied via label map)")
+        if emo_label and not emo_applied:
+            lines.append(f"  (emotional_state seed '{emo_label}' not in label map — no shift)")
         if not F.enabled():
             lines.append("  (auto mechanisms off via HADERACH_AFFECT=false — only explicit shifts applied)")
         return "\n".join(lines)

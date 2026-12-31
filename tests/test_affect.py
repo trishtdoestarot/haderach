@@ -248,3 +248,85 @@ def test_emotion_reports_neutral_without_db():
     assert "AFFECT STATE" in out
     assert "valence=50.0" in out
     assert "neutral" in out
+
+
+# ---------------------------------------------------------------------------
+# (e) emotional_state label seed (Lilith's KV vocabulary -> pad_state)
+# ---------------------------------------------------------------------------
+
+def test_emotional_state_joyful_lifts_valence():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "joyful") is True
+    assert pad["valence"] > 50.0
+    assert pad["arousal"] == 50.0
+
+
+def test_emotional_state_sacred_lifts_valence_and_dominance():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "sacred") is True
+    assert pad["valence"] > 50.0
+    assert pad["dominance"] > 50.0
+
+
+def test_emotional_state_warm_raises_arousal():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "warm") is True
+    assert pad["arousal"] > 50.0
+    assert pad["valence"] == 50.0
+
+
+def test_emotional_state_anxious_drops_valence_raises_arousal():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "anxious") is True
+    assert pad["valence"] < 50.0
+    assert pad["arousal"] > 50.0
+
+
+def test_emotional_state_melancholy_drops_valence():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "melancholy") is True
+    assert pad["valence"] < 50.0
+
+
+def test_emotional_state_case_and_whitespace_normalized():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "  Joyful ") is True
+    assert pad["valence"] > 50.0
+
+
+def test_emotional_state_unknown_label_noop_fail_open():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "sentient-glow") is False
+    assert pad == F.default_pad()  # untouched
+
+
+def test_emotional_state_neutral_label_noop():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "neutral") is False
+    assert pad == F.default_pad()
+
+
+def test_emotional_state_empty_label_noop():
+    pad = F.default_pad()
+    assert F.apply_emotional_state(pad, "") is False
+    assert F.apply_emotional_state(pad, None) is False
+    assert pad == F.default_pad()
+
+
+def test_emotional_state_clamps_at_bounds():
+    pad = {"valence": 98.0, "arousal": 50.0, "dominance": 50.0,
+           "stress": 50.0, "focus": 50.0}
+    F.apply_emotional_state(pad, "joyful")
+    assert pad["valence"] == 100.0  # clamped, not 106
+    pad2 = {"valence": 2.0, "arousal": 50.0, "dominance": 50.0,
+            "stress": 50.0, "focus": 50.0}
+    F.apply_emotional_state(pad2, "melancholy")
+    assert pad2["valence"] == 0.0  # clamped, not -4
+
+
+def test_emotional_state_stacks_with_explicit_deltas():
+    # Label seed applies, then explicit pad_deltas stack on top.
+    pad = F.default_pad()
+    F.apply_emotional_state(pad, "warm")      # arousal +6
+    F.apply_deltas(pad, deltas={"arousal": 2})  # +2 more
+    assert pad["arousal"] == 58.0
