@@ -1,6 +1,6 @@
 # hermes-haderach — memory provider for any Hermes agent
 name: hermes-haderach
-version: 0.2.0
+version: 0.2.1
 description: >
   PostgreSQL-backed memory provider for Hermes. Deterministic LLM-free recall,
   hash-chained append-only transcripts, A.L.I.A. commit-gate provenance

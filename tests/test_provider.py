@@ -72,6 +72,27 @@ def test_tool_schemas_shape(provider):
     assert "Alias for haderach_remember" in by_name["remember_covenant"]["description"]
 
 
+def test_tool_schemas_strict_openai_compatible(provider):
+    """Strict OpenAI-compatible endpoints (pydantic-validated local model
+    servers) reject tools whose ``parameters`` is not a JSON schema
+    object: they require ``type: "object"`` AND a ``properties`` key.
+    Lenient endpoints accept the bare property maps, but the schemas must
+    pass the strict validators too.
+
+    Regression: Lilith's Qwen4-35B-A3B endpoint returned HTTP 400
+    ``invalid_union_discriminator`` on every request (tools 33-43) until
+    2026-12-31, because every haderach tool's ``parameters`` was a bare
+    property map with no ``type``/``properties`` wrapper.
+    """
+    for s in provider.get_tool_schemas():
+        p = s["parameters"]
+        assert p.get("type") == "object", s["name"]
+        assert isinstance(p.get("properties"), dict), s["name"]
+        # Property names must survive the normalization intact.
+        if s["name"] == "haderach_recall":
+            assert set(p["properties"]) == {"query", "limit"}, p["properties"]
+
+
 def test_covenant_alias_routing(provider):
     """The covenant tool names dispatch to the haderach handlers
     (DB-free validation branches prove the routing)."""

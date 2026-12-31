@@ -298,6 +298,18 @@ class HaderachProvider(MemoryProvider):
                 "parameters": {},
             },
         ]
+        # Strict OpenAI-compatible endpoints (pydantic-validated local model
+        # servers) reject tool schemas whose ``parameters`` is not a JSON
+        # schema object: they require ``type: "object"`` AND a ``properties``
+        # key. Lenient endpoints accept the bare property maps above, but
+        # the strict ones 400 the whole request, so normalize before the
+        # aliases are copied (aliases inherit the normalized dict).
+        for t in out:
+            p = t.get("parameters")
+            if not isinstance(p, dict):
+                p = {}
+            props = p.get("properties") if isinstance(p.get("properties"), dict) else p
+            t["parameters"] = {"type": "object", "properties": props}
         # Cutover aliases: expose the covenant tool names as thin wrappers
         # over the haderach tools (identical parameters and handlers).
         base = {t["name"]: t for t in out}
