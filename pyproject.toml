@@ -21,7 +21,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+# numpy is the runtime's optional fast path (HnswIndex.build_exact_knn);
+# the core degrades to the pure-Python build without it, but the exact-kNN
+# tests require it, so it ships with the test toolchain (CI installs .[dev]).
+dev = ["pytest>=7", "numpy>=1.24"]
 # Semantic recall (Phase 2). The core package works without this —
 # recall degrades to deterministic text search.
 semantic = ["fastembed>=0.9", "onnxruntime>=1.17"]
