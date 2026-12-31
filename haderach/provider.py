@@ -18,9 +18,12 @@ Behavioral guarantees:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -45,6 +48,39 @@ from .embeddings import EmbeddingService
 from .gate import commit_gate
 from .hnsw import HnswIndex
 from .identity import system_prompt_block as _identity_block
+
+
+def render_prefetch(
+    query: str,
+    memories: List[Dict[str, Any]],
+    conflicts: List[Any],
+) -> Optional[str]:
+    """Render the prefetch output block (pure: testable without a DB).
+
+    Same contract the synchronous path always had: recall lines plus the
+    open-conflict auto-pull (the agent should know which memories are in
+    flux before relying on them). None when there is nothing to show.
+    """
+    lines: List[str] = []
+    if memories:
+        lines.append(f"HADERACH RECALL for: {query[:80]}")
+        for m in memories:
+            lines.append(
+                f"  • {m['topic']} [v{m['veracity']} {m['status']}/{m['source']}]: "
+                f"{m['content'][:300]}"
+            )
+    if conflicts:
+        lines.append("HADERACH OPEN CONFLICTS (resolve before relying on these):")
+        for c in conflicts:
+            if c["type"] == "superseded":
+                lines.append(
+                    f"  • #{c['old_id']} superseded by #{c['new_id']} ({c['new_topic']})"
+                )
+            else:
+                lines.append(
+                    f"  • #{c['old_id']} / #{c['new_id']} near-duplicate — unadjudicated"
+                )
+    return "\n".join(lines) if lines else None
 
 
 class HaderachProvider(MemoryProvider):
@@ -73,6 +109,11 @@ class HaderachProvider(MemoryProvider):
         # (pad_state table); None until initialize loads it or first use
         # defaults it. Memory content is never touched by this.
         self._pad: Optional[Dict[str, float]] = None
+        # (c) Prefetch pre-warm cache: background recall results keyed by
+        # query hash, served one-shot by prefetch(). In-memory by design
+        # (Lilith's LCM cache parity) — losing it costs a re-query, not data.
+        self._prefetch_cache: Dict[str, Dict[str, Any]] = {}
+        self._cache_lock = threading.Lock()
 
     @property
     def embedder(self) -> EmbeddingService:
@@ -1161,8 +1202,13 @@ class HaderachProvider(MemoryProvider):
     # ------------------------------------------------------------------
     # Recall / prefetch
     # ------------------------------------------------------------------
-    def prefetch(self, query: str, *, session_id: str = "") -> Optional[str]:
-        """Deterministic recall before an API call; None when nothing matches."""
+    def _prefetch_key(self, query: str) -> str:
+        """Prefetch pre-warm cache key: md5 prefix (Lilith's scheme)."""
+        return hashlib.md5(query.encode("utf-8")).hexdigest()[:8]
+
+    def _prefetch_fetch(self, query: str) -> Optional[Tuple[List[Dict[str, Any]], List[Any]]]:
+        """One recall + conflict-report pass. Shared by the synchronous
+        prefetch path and the background pre-warm thread."""
         if not self._db:
             self._db = Database(Config.from_env())
         try:
@@ -1188,33 +1234,53 @@ class HaderachProvider(MemoryProvider):
                     ),
                 )
                 conflicts = R.conflict_report(conn, limit=5)
+            return memories, conflicts
         except Exception as e:
             logger.debug("haderach prefetch unavailable: %s", e)
             return None
-        lines: List[str] = []
-        if memories:
-            lines.append(f"HADERACH RECALL for: {query[:80]}")
-            for m in memories:
-                lines.append(
-                    f"  • {m['topic']} [v{m['veracity']} {m['status']}/{m['source']}]: "
-                    f"{m['content'][:300]}"
-                )
-        if conflicts:
-            # Auto-pull: the agent should know which memories are in flux.
-            lines.append("HADERACH OPEN CONFLICTS (resolve before relying on these):")
-            for c in conflicts:
-                if c["type"] == "superseded":
-                    lines.append(
-                        f"  • #{c['old_id']} superseded by #{c['new_id']} ({c['new_topic']})"
-                    )
-                else:
-                    lines.append(
-                        f"  • #{c['old_id']} / #{c['new_id']} near-duplicate — unadjudicated"
-                    )
-        return "\n".join(lines) if lines else None
+
+    def prefetch(self, query: str, *, session_id: str = "") -> Optional[str]:
+        """Deterministic recall before an API call; None when nothing matches.
+
+        Serves the pre-warm cache first (one-shot, Lilith's
+        queue_prefetch/prefetch pair); falls back to synchronous recall on
+        a miss. Same output contract either way.
+        """
+        key = self._prefetch_key(query)
+        with self._cache_lock:
+            cached = self._prefetch_cache.pop(key, None)  # one-shot: served once
+        if cached is not None:
+            return render_prefetch(
+                query, cached.get("memories"), cached.get("conflicts")
+            )
+        fetched = self._prefetch_fetch(query)
+        if fetched is None:
+            return None
+        return render_prefetch(query, fetched[0], fetched[1])
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
-        """Background recall pre-warm. Phase 2: local embedding warm-up."""
+        """Background recall pre-warm (port of Lilith's queue_prefetch).
+
+        Warms the embedder and runs recall on a daemon thread; the result is
+        cached for the next prefetch() of the same query (one-shot serve).
+        Fail-open: any error just means the later prefetch runs synchronously.
+        """
+        if not query or not query.strip():
+            return None
+
+        def _bg() -> None:
+            fetched = self._prefetch_fetch(query)
+            if fetched is None:
+                return
+            with self._cache_lock:
+                self._prefetch_cache[self._prefetch_key(query)] = {
+                    "timestamp": time.time(),
+                    "query": query,
+                    "memories": fetched[0],
+                    "conflicts": fetched[1],
+                }
+
+        threading.Thread(target=_bg, daemon=True).start()
         return None
 
     # ------------------------------------------------------------------
