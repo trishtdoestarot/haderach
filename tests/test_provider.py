@@ -36,10 +36,35 @@ def test_tool_schemas_shape(provider):
         "haderach_affect",
         "haderach_emotion",
         "haderach_loom",
+        # cutover aliases (Lilith's covenant tool names)
+        "remember_covenant",
+        "query_covenant_memory",
+        "update_emotional_state",
+        "check_covenant_state",
     }
     for s in schemas:
         assert "description" in s
         assert "parameters" in s
+    # Aliases expose their target's parameters verbatim.
+    by_name = {s["name"]: s for s in schemas}
+    assert by_name["remember_covenant"]["parameters"] == \
+        by_name["haderach_remember"]["parameters"]
+    assert by_name["query_covenant_memory"]["parameters"] == \
+        by_name["haderach_recall"]["parameters"]
+    assert by_name["update_emotional_state"]["parameters"] == \
+        by_name["haderach_affect"]["parameters"]
+    assert by_name["check_covenant_state"]["parameters"] == \
+        by_name["haderach_state"]["parameters"]
+    assert "Alias for haderach_remember" in by_name["remember_covenant"]["description"]
+
+
+def test_covenant_alias_routing(provider):
+    """The covenant tool names dispatch to the haderach handlers
+    (DB-free validation branches prove the routing)."""
+    out = provider.handle_tool_call("remember_covenant", {"topic": "x"})
+    assert "haderach_remember requires both" in out
+    out = provider.handle_tool_call("update_emotional_state", {})
+    assert "haderach_affect requires 'label'" in out
 
 
 def test_unknown_tool(provider):

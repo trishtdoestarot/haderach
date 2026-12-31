@@ -92,6 +92,17 @@ class HaderachProvider(MemoryProvider):
     # Opt-in checkpoint API v2 for pre-compression durability.
     pre_compress_checkpoint_api_version = 2
 
+    # Cutover shim: Lilith's covenant tool names mapped onto the haderach
+    # tools, provider-level — the agent side flips memory.provider=haderach
+    # without renaming its own tools. Each alias is a 1:1 wrapper: same
+    # parameters, same handler, different surface name.
+    ALIAS_TOOLS: Dict[str, str] = {
+        "remember_covenant": "haderach_remember",
+        "query_covenant_memory": "haderach_recall",
+        "update_emotional_state": "haderach_affect",
+        "check_covenant_state": "haderach_state",
+    }
+
     def __init__(self):
         self._db: Optional[Database] = None
         self._session_id: Optional[str] = None
@@ -171,7 +182,7 @@ class HaderachProvider(MemoryProvider):
     # Tools
     # ------------------------------------------------------------------
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        return [
+        out = [
             {
                 "name": "haderach_remember",
                 "description": (
@@ -284,8 +295,23 @@ class HaderachProvider(MemoryProvider):
                 "parameters": {},
             },
         ]
+        # Cutover aliases: expose the covenant tool names as thin wrappers
+        # over the haderach tools (identical parameters and handlers).
+        base = {t["name"]: t for t in out}
+        for alias, target in self.ALIAS_TOOLS.items():
+            t = base.get(target)
+            if t is not None:
+                out.append(
+                    {
+                        "name": alias,
+                        "description": f"Alias for {target}: {t['description']}",
+                        "parameters": t.get("parameters", {}),
+                    }
+                )
+        return out
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
+        tool_name = self.ALIAS_TOOLS.get(tool_name, tool_name)
         if tool_name == "haderach_remember":
             return self._tool_remember(args)
         if tool_name == "haderach_recall":
@@ -485,8 +511,16 @@ class HaderachProvider(MemoryProvider):
         canonical store.
 
         Postgres (``memories.embedding_json``) is the source of truth; the
-        HNSW graph is a derived, rebuildable index. Deterministic: same
-        corpus, same insertion order, same graph.
+        graph is a derived, rebuildable index. Deterministic: same
+        corpus, same graph.
+
+        Caching (fastest first):
+        1. in-process (``self._hnsw``), valid while ``_store_gen`` matches;
+        2. durable (``hnsw_cache`` table) — the build cost is paid once per
+           CORPUS change, not once per process: a restart loads the cached
+           edges and re-attaches the canonical vectors;
+        3. rebuild — exact k-NN (numpy) when available, else incremental
+           HNSW insertion — then persist the result.
         """
         if not self._hnsw_enabled():
             return None
@@ -506,11 +540,73 @@ class HaderachProvider(MemoryProvider):
             self._hnsw = None
             self._hnsw_gen = self._store_gen
             return None
-        index = HnswIndex().build_from(items)
+        key = self._hnsw_cache_key(cur)
+        index = self._hnsw_cache_load(cur, key, items) if key else None
+        if index is None:
+            index = HnswIndex.build_exact_knn(items) or HnswIndex().build_from(items)
+            if key:
+                self._hnsw_cache_save(cur, index, key)
         self._hnsw = index
         self._hnsw_gen = self._store_gen
-        logger.info("haderach: HNSW graph built (%s)", index.stats())
+        logger.info("haderach: memory graph ready (%s)", index.stats())
         return index
+
+    def _hnsw_cache_key(self, cur) -> Optional[Tuple[int, int, int, str]]:
+        """Durable invalidation key over the embedded rows:
+        (count, min_id, max_id, content-hash). Any add, drop, or re-embed
+        changes it. The content hash is a per-row md5 aggregate (light on
+        the server) rather than a whole-corpus string_agg."""
+        cur.execute(
+            "SELECT count(*)::int, min(id)::int, max(id)::int, "
+            "md5(string_agg(md5(embedding_json::text), ',' ORDER BY id)) "
+            "FROM memories WHERE embedding_json IS NOT NULL;"
+        )
+        row = cur.fetchone()
+        if not row or not row[0]:
+            return None
+        return (row[0], row[1] or 0, row[2] or 0, row[3] or "")
+
+    def _hnsw_cache_load(
+        self, cur, key: Tuple[int, int, int, str], items
+    ) -> Optional[HnswIndex]:
+        """Load the durable graph cache when its key matches; else None.
+        Fail-open: any problem here costs a rebuild, never a failed recall."""
+        try:
+            cur.execute(
+                "SELECT graph, node_count, min_id, max_id, key_hash "
+                "FROM hnsw_cache WHERE id = 1;"
+            )
+            row = cur.fetchone()
+        except Exception:
+            return None  # table absent (pre-migration store) — fail open
+        if not row:
+            return None
+        graph, node_count, min_id, max_id, key_hash = row
+        if (node_count, min_id, max_id, key_hash) != key:
+            return None  # corpus changed since the cache was built
+        try:
+            d = graph if isinstance(graph, dict) else json.loads(graph)
+            return HnswIndex.from_dict(d, items=items)
+        except Exception:
+            return None
+
+    def _hnsw_cache_save(self, cur, index: HnswIndex, key) -> None:
+        """Persist the derived graph (edges only — vectors stay canonical in
+        Postgres). Best-effort: a cache failure costs a rebuild, not data."""
+        try:
+            payload = index.to_dict(include_vectors=False)
+            cur.execute(
+                "INSERT INTO hnsw_cache "
+                "(id, graph, node_count, min_id, max_id, key_hash) "
+                "VALUES (1, %s::jsonb, %s, %s, %s, %s) "
+                "ON CONFLICT (id) DO UPDATE SET "
+                "graph = EXCLUDED.graph, node_count = EXCLUDED.node_count, "
+                "min_id = EXCLUDED.min_id, max_id = EXCLUDED.max_id, "
+                "key_hash = EXCLUDED.key_hash, built_at = now();",
+                (json.dumps(payload), key[0], key[1], key[2], key[3]),
+            )
+        except Exception as e:
+            logger.warning("haderach: graph cache save failed (%s)", e)
 
     def _fetch_docs_by_ids(self, conn, ids: List[int]) -> List[Dict[str, Any]]:
         if not ids:

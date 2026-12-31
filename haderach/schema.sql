@@ -115,6 +115,23 @@ CREATE TABLE IF NOT EXISTS loom_state (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Graph cache: durable copy of the derived navigable memory graph (single
+-- row, id=1) so the build cost is paid once per CORPUS change, not once per
+-- process. The graph is derived from memories.embedding_json (canonical);
+-- the cached payload is EDGES ONLY — vectors stay in Postgres and are
+-- re-attached on load. Losing the cache costs a rebuild, not data.
+-- Invalidation key = (node_count, min_id, max_id, key_hash) over the
+-- embedded rows: any add, drop, or re-embed changes it.
+CREATE TABLE IF NOT EXISTS hnsw_cache (
+    id INTEGER PRIMARY KEY,
+    graph JSONB NOT NULL DEFAULT '{}'::jsonb,
+    node_count INTEGER NOT NULL DEFAULT 0,
+    min_id INTEGER NOT NULL DEFAULT 0,
+    max_id INTEGER NOT NULL DEFAULT 0,
+    key_hash TEXT NOT NULL DEFAULT '',
+    built_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Recall events: durable loop/novelty detection log (recall-side history).
 -- Append-only; the recall path stays a pure function of the query — this is
 -- the *memory of what has already been surfaced*. Each event stores the raw +

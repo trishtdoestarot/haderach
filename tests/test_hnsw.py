@@ -236,3 +236,60 @@ def test_hnsw_disabled_env():
             os.environ.pop("HADERACH_HNSW", None)
         else:
             os.environ["HADERACH_HNSW"] = old
+
+
+# ---------------------------------------------------------------------------
+# build_exact_knn (numpy fast path)
+# ---------------------------------------------------------------------------
+
+def test_build_exact_knn_matches_brute_force():
+    """Layer-0 neighbors must equal the exact top-k by cosine (ties by id)."""
+    from haderach.embeddings import cosine_similarity
+
+    items = _corpus(n=37, dim=16)
+    idx = HnswIndex.build_exact_knn(items, k=5)
+    assert idx is not None
+    assert idx.size == 37
+    assert idx.max_layer == 0
+    by_id = {nid: vec for nid, vec in items}
+    for probe in (items[0][0], items[18][0], items[-1][0]):
+        got = [nid for _d, nid in idx.neighbors(probe, layer=0, limit=5)]
+        exact = sorted(
+            ((1.0 - cosine_similarity(by_id[probe], by_id[i]), i)
+             for i in by_id if i != probe),
+            key=lambda t: (t[0], t[1]),
+        )
+        assert got == [i for _d, i in exact[:5]]
+
+
+def test_build_exact_knn_deterministic():
+    items = _corpus(n=25, dim=12)
+    a = HnswIndex.build_exact_knn(items, k=8).to_dict()
+    b = HnswIndex.build_exact_knn(items, k=8).to_dict()
+    assert a == b
+
+
+def test_build_exact_knn_search_works():
+    """Best-first search over a single-layer exact graph still answers."""
+    items = _corpus(n=30, dim=16)
+    idx = HnswIndex.build_exact_knn(items, k=16)
+    out = idx.search(items[0][1], k=3)
+    assert len(out) == 3
+    assert out[0][1] == items[0][0]  # the query itself is nearest
+
+
+def test_build_exact_knn_no_numpy_falls_back(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "numpy", None)  # import numpy -> ImportError
+    assert HnswIndex.build_exact_knn([(1, [1.0, 0.0])]) is None
+    # ...and the pure-Python builder still works (existing contract).
+    assert HnswIndex().build_from([(1, [1.0, 0.0])]).size == 1
+
+
+def test_build_exact_knn_edge_cases():
+    assert HnswIndex.build_exact_knn([]) is None  # empty
+    single = HnswIndex.build_exact_knn([(1, [1.0, 0.0])])
+    assert single is not None and single.neighbors(1) == []  # no self-loops
+    k_gt_n = HnswIndex.build_exact_knn([(1, [1.0]), (2, [0.0])], k=50)
+    assert k_gt_n is not None and len(k_gt_n.neighbors(1)) == 1  # capped at n-1

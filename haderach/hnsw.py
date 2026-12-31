@@ -234,6 +234,76 @@ class HnswIndex:
             self.add(node_id, vector)
         return self
 
+    @classmethod
+    def build_exact_knn(
+        cls, items: Sequence[Tuple[Any, Sequence[float]]], k: int = 32
+    ) -> Optional["HnswIndex"]:
+        """Exact layer-0 k-NN graph, built with numpy when available.
+
+        For corpora where the graph is the *traversal* substrate (the
+        pgvector path serves search in SQL and only needs ``neighbors()``),
+        an exact all-pairs top-k build is both faster and at least as good
+        as incremental HNSW insertion: one chunked matrix product over
+        normalized float32 vectors replaces thousands of Python-level
+        insertion searches (a 22k x 768-dim corpus builds in seconds, not
+        minutes).
+
+        Deterministic: each node's neighbor list is its exact top-k by
+        cosine similarity, ties broken by node id. Layer-0 only
+        (``max_layer == 0``); ``neighbors()`` and best-first ``search()``
+        work unchanged on a single-layer graph.
+
+        Returns ``None`` when numpy is unavailable or ``items`` is empty,
+        so callers fall back to :meth:`build_from`.
+        """
+        if not items:
+            return None
+        try:
+            import numpy as np
+        except ImportError:
+            return None
+        ids = [nid for nid, _ in items]
+        n = len(ids)
+        k_eff = max(0, min(int(k), n - 1))
+        V = np.array([list(map(float, v)) for _, v in items], dtype=np.float32)
+        if V.size == 0:
+            return None
+        norms = np.linalg.norm(V, axis=1)
+        norms[norms == 0] = 1.0
+        Vn = V / norms[:, None]
+
+        idx = cls()
+        idx.entry = ids[0]
+        idx.max_layer = 0
+        for nid, vec in items:
+            idx.nodes[nid] = [float(x) for x in vec]
+            idx.levels[nid] = 0
+            idx._neighbors[nid] = {0: []}
+
+        int_ids = all(isinstance(i, int) and not isinstance(i, bool) for i in ids)
+        id_arr = np.array(ids, dtype=np.int64) if int_ids else None
+        if k_eff == 0:
+            return idx
+
+        block = 1024
+        for start in range(0, n, block):
+            sim = Vn[start : start + block] @ Vn.T
+            b = sim.shape[0]
+            for r in range(b):
+                sim[r, start + r] = -2.0  # exclude self
+                row = sim[r]
+                part = np.argpartition(-row, k_eff)[:k_eff]
+                if id_arr is not None:
+                    # deterministic order: similarity desc, then node id asc
+                    order = np.lexsort((id_arr[part], -row[part]))
+                    sel = part[order].tolist()
+                else:
+                    sel = [int(i) for i in part[np.argsort(-row[part], kind="stable")]]
+                idx._neighbors[ids[start + r]][0] = [
+                    ids[int(p)] for p in sel
+                ]
+        return idx
+
     # ------------------------------------------------------------------
     # Query
     # ------------------------------------------------------------------
