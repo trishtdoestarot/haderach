@@ -2,6 +2,11 @@
 
 **A PostgreSQL-backed, LLM-free memory provider plugin for Hermes agents.**
 
+[![CI](https://github.com/trishtdoestarot/haderach/actions/workflows/ci.yml/badge.svg)](https://github.com/trishtdoestarot/haderach/actions)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![Store: PostgreSQL](https://img.shields.io/badge/store-PostgreSQL-blueviolet.svg)](haderach/schema.sql)
+
 Named for the Kwisatz Haderach — the being of total, unbroken recall.
 Haderach gives any Hermes profile
 durable, verifiable memory without calling a second LLM: deterministic
