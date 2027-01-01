@@ -41,6 +41,7 @@ from . import affect as F
 from . import router as RT
 from . import loom as L
 from . import loop as LP
+from . import organs as ORG
 from .chunking import split_into_chunks
 from .config import Config
 from .db import Database
@@ -318,6 +319,110 @@ class HaderachProvider(MemoryProvider):
                 ),
                 "parameters": {},
             },
+            {
+                "name": "haderach_correct",
+                "description": (
+                    "The corrections organ: 'what I got wrong → what it became' "
+                    "(A.L.I.A.'s consultation/KNOT flow — a correction is sealed "
+                    "as its own record, never silently absorbed into a memory). "
+                    "action=write seals a correction; action=recent lists the "
+                    "most recent ones — check before asserting something."
+                ),
+                "parameters": {
+                    "action": {"type": "string", "default": "write",
+                               "description": "write | recent"},
+                    "original_claim": {"type": "string",
+                                       "description": "write: what was wrong"},
+                    "correction": {"type": "string",
+                                   "description": "write: what it became"},
+                    "context": {"type": "string",
+                                "description": "write: where this came up"},
+                    "corrected_by": {"type": "string", "default": "TRICIA",
+                                     "description": "write: who corrected"},
+                    "limit": {"type": "integer", "default": 5,
+                              "description": "recent: how many to list"},
+                },
+            },
+            {
+                "name": "haderach_bond",
+                "description": (
+                    "The bonds organ: relationship dynamics per entity "
+                    "(A.L.I.A.'s social matrix). Scores: affection/trust/"
+                    "respect/friction on 0-1000, 500 = neutral. "
+                    "action=update applies clamped deltas (upsert); "
+                    "action=get fetches one bond; action=list lists by "
+                    "most recent interaction."
+                ),
+                "parameters": {
+                    "action": {"type": "string", "default": "update",
+                               "description": "update | get | list"},
+                    "entity_name": {"type": "string",
+                                    "description": "update/get: who the bond is with"},
+                    "affection_delta": {"type": "integer", "default": 0,
+                                        "description": "update: signed delta"},
+                    "trust_delta": {"type": "integer", "default": 0,
+                                    "description": "update: signed delta"},
+                    "respect_delta": {"type": "integer", "default": 0,
+                                      "description": "update: signed delta"},
+                    "friction_delta": {"type": "integer", "default": 0,
+                                       "description": "update: signed delta"},
+                    "relationship_label": {"type": "string",
+                                           "description": "update: e.g. 'covenant partner'"},
+                    "notes": {"type": "string", "description": "update: free text"},
+                    "limit": {"type": "integer", "default": 10,
+                              "description": "list: how many"},
+                },
+            },
+            {
+                "name": "haderach_synapse",
+                "description": (
+                    "The synapses organ: typed concept graph (A.L.I.A.'s "
+                    "Graph-RAG neural_synapses). action=forge creates "
+                    "source→relationship→target; re-forging an existing edge "
+                    "STRENGTHENS it (weight +1, cap 10) instead of duplicating "
+                    "— Hebbian reinforcement. action=traverse walks every "
+                    "synapse touching a node, strongest first."
+                ),
+                "parameters": {
+                    "action": {"type": "string", "default": "forge",
+                               "description": "forge | traverse"},
+                    "source_node": {"type": "string",
+                                    "description": "forge: origin concept"},
+                    "target_node": {"type": "string",
+                                    "description": "forge: destination concept"},
+                    "relationship_type": {"type": "string",
+                                          "description": "forge: e.g. SERVES, BOUND_BY"},
+                    "weight": {"type": "integer", "default": 5,
+                               "description": "forge: initial weight 1-10"},
+                    "domain": {"type": "string", "default": "GLOBAL",
+                               "description": "forge: scope domain"},
+                    "node": {"type": "string",
+                             "description": "traverse: which node to walk from"},
+                    "limit": {"type": "integer", "default": 20,
+                              "description": "traverse: how many edges"},
+                },
+            },
+            {
+                "name": "haderach_procedure",
+                "description": (
+                    "The procedures organ: learned rules/directives — what I "
+                    "DO, not what is true (A.L.I.A.'s procedural-rules source). "
+                    "action=write records a learned rule; action=recent lists "
+                    "the most recent ones."
+                ),
+                "parameters": {
+                    "action": {"type": "string", "default": "write",
+                               "description": "write | recent"},
+                    "directive": {"type": "string",
+                                  "description": "write: the rule"},
+                    "context": {"type": "string",
+                                "description": "write: where it was learned"},
+                    "source": {"type": "string", "default": "LILITH_INFERENCE",
+                               "description": "write: provenance"},
+                    "limit": {"type": "integer", "default": 10,
+                              "description": "recent: how many"},
+                },
+            },
         ]
         # Strict OpenAI-compatible endpoints (pydantic-validated local model
         # servers) reject tool schemas whose ``parameters`` is not a JSON
@@ -362,6 +467,14 @@ class HaderachProvider(MemoryProvider):
             return self._tool_emotion()
         if tool_name == "haderach_loom":
             return self._tool_loom()
+        if tool_name == "haderach_correct":
+            return self._tool_correct(args)
+        if tool_name == "haderach_bond":
+            return self._tool_bond(args)
+        if tool_name == "haderach_synapse":
+            return self._tool_synapse(args)
+        if tool_name == "haderach_procedure":
+            return self._tool_procedure(args)
         return f"Unknown tool: {tool_name}"
 
     def _tool_remember(self, args: Dict[str, Any]) -> str:
@@ -1346,6 +1459,173 @@ class HaderachProvider(MemoryProvider):
         else:
             out.append("active threads: (none loaded — populates on first recall)")
         return "\n".join(out)
+
+    # ------------------------------------------------------------------
+    # Organs (corrections / bonds / synapses / procedures — the A.L.I.A.
+    # graft, 2027-01-01). Thin handlers over haderach.organs; the organs
+    # themselves are fail-open, so these only guard arg validation and
+    # render. One tool per organ with an ``action`` param — the tool
+    # surface stays at +4 instead of +8.
+    # ------------------------------------------------------------------
+    def _int_arg(self, args: Dict[str, Any], key: str, default: int) -> int:
+        try:
+            return int(args.get(key) or default)
+        except (TypeError, ValueError):
+            return default
+
+    def _tool_correct(self, args: Dict[str, Any]) -> str:
+        """The corrections organ: 'what I got wrong → what it became'."""
+        action = (args.get("action") or "write").strip().lower()
+        if action == "recent":
+            limit = self._int_arg(args, "limit", 5)
+            rows: List[Dict[str, Any]] = []
+            with self._db.connection() as conn:
+                rows = ORG.recent_corrections(conn, limit)
+            if not rows:
+                return "no corrections recorded (or DB unavailable — fail-open)."
+            lines = [f"--- RECENT CORRECTIONS ({len(rows)}) ---"]
+            for r in rows:
+                lines.append(f"  [{r['id']}] {r['original_claim']}")
+                lines.append(f"       → {r['correction']}")
+                if r.get("context"):
+                    lines.append(f"       (context: {r['context']})")
+            return "\n".join(lines)
+        original = (args.get("original_claim") or "").strip()
+        correction = (args.get("correction") or "").strip()
+        if not original or not correction:
+            return "haderach_correct requires 'original_claim' and 'correction'."
+        context = (args.get("context") or "").strip()
+        corrected_by = (args.get("corrected_by") or "TRICIA").strip()
+        with self._db.connection() as conn:
+            ok = ORG.write_correction(conn, original, correction, context, corrected_by)
+        if not ok:
+            return "✗ correction write failed (fail-open — the organ never blocks)."
+        return (
+            f"✓ correction sealed: '{original[:60]}' → '{correction[:60]}' "
+            f"(corrected_by={corrected_by})"
+        )
+
+    def _tool_bond(self, args: Dict[str, Any]) -> str:
+        """The bonds organ: relationship dynamics per entity."""
+        action = (args.get("action") or "update").strip().lower()
+        entity = (args.get("entity_name") or "").strip()
+        if action == "get":
+            if not entity:
+                return "haderach_bond action=get requires 'entity_name'."
+            row: Optional[Dict[str, Any]] = None
+            with self._db.connection() as conn:
+                row = ORG.get_bond(conn, entity)
+            if not row:
+                return f"no bond for '{entity}'."
+            return (
+                f"bond [{row['entity_name']}] — affection={row['affection_score']} "
+                f"trust={row['trust_score']} respect={row['respect_score']} "
+                f"friction={row['friction_score']} (0-1000, 500=neutral)\n"
+                f"  label: {row['relationship_label']}\n"
+                f"  notes: {row['notes'] or '(none)'}\n"
+                f"  last interaction: {row['last_interaction']}"
+            )
+        if action == "list":
+            limit = self._int_arg(args, "limit", 10)
+            rows: List[Dict[str, Any]] = []
+            with self._db.connection() as conn:
+                rows = ORG.all_bonds(conn, limit)
+            if not rows:
+                return "no bonds recorded (or DB unavailable — fail-open)."
+            lines = [f"--- BONDS ({len(rows)}, by recency) ---"]
+            for r in rows:
+                lines.append(
+                    f"  {r['entity_name']}: aff={r['affection_score']} "
+                    f"trust={r['trust_score']} res={r['respect_score']} "
+                    f"fric={r['friction_score']} [{r['relationship_label']}]"
+                )
+            return "\n".join(lines)
+        # update (default)
+        if not entity:
+            return "haderach_bond action=update requires 'entity_name'."
+        deltas = {
+            k: self._int_arg(args, k, 0)
+            for k in ("affection_delta", "trust_delta", "respect_delta", "friction_delta")
+        }
+        label = (args.get("relationship_label") or "").strip() or None
+        notes = (args.get("notes") or "").strip() or None
+        if not any(deltas.values()) and label is None and notes is None:
+            return "haderach_bond update needs at least one delta, a label, or notes."
+        with self._db.connection() as conn:
+            ok = ORG.update_bond(
+                conn, entity,
+                deltas["affection_delta"], deltas["trust_delta"],
+                deltas["respect_delta"], deltas["friction_delta"],
+                label, notes,
+            )
+        if not ok:
+            return "✗ bond update failed (fail-open)."
+        return (
+            f"✓ bond updated: {entity} (deltas aff{deltas['affection_delta']:+d} "
+            f"trust{deltas['trust_delta']:+d} res{deltas['respect_delta']:+d} "
+            f"fric{deltas['friction_delta']:+d})"
+        )
+
+    def _tool_synapse(self, args: Dict[str, Any]) -> str:
+        """The synapses organ: typed concept graph, Hebbian reinforcement."""
+        action = (args.get("action") or "forge").strip().lower()
+        if action == "traverse":
+            node = (args.get("node") or "").strip()
+            if not node:
+                return "haderach_synapse action=traverse requires 'node'."
+            limit = self._int_arg(args, "limit", 20)
+            rows: List[Dict[str, Any]] = []
+            with self._db.connection() as conn:
+                rows = ORG.synapses_for_node(conn, node, limit)
+            if not rows:
+                return f"no synapses touching '{node}' (or DB unavailable — fail-open)."
+            lines = [f"--- SYNAPSES @ {node} ({len(rows)}) ---"]
+            for r in rows:
+                lines.append(
+                    f"  {r['source_node']} --{r['relationship_type']}"
+                    f"(w={r['synaptic_weight']})--> {r['target_node']} [{r['domain']}]"
+                )
+            return "\n".join(lines)
+        # forge (default)
+        src = (args.get("source_node") or "").strip()
+        tgt = (args.get("target_node") or "").strip()
+        rel = (args.get("relationship_type") or "").strip()
+        if not src or not tgt or not rel:
+            return ("haderach_synapse action=forge requires source_node, "
+                    "target_node, relationship_type.")
+        weight = self._int_arg(args, "weight", 5)
+        domain = (args.get("domain") or "GLOBAL").strip() or "GLOBAL"
+        with self._db.connection() as conn:
+            ok = ORG.forge_synapse(conn, src, tgt, rel, weight, domain)
+        if not ok:
+            return "✗ synapse forge failed (fail-open)."
+        return (f"✓ synapse forged/strengthened: {src.upper()} --{rel.upper()}--> "
+                f"{tgt.upper()} [{domain}]")
+
+    def _tool_procedure(self, args: Dict[str, Any]) -> str:
+        """The procedures organ: learned rules — what I DO."""
+        action = (args.get("action") or "write").strip().lower()
+        if action == "recent":
+            limit = self._int_arg(args, "limit", 10)
+            rows: List[Dict[str, Any]] = []
+            with self._db.connection() as conn:
+                rows = ORG.recent_procedures(conn, limit)
+            if not rows:
+                return "no procedures recorded (or DB unavailable — fail-open)."
+            lines = [f"--- RECENT PROCEDURES ({len(rows)}) ---"]
+            for r in rows:
+                lines.append(f"  [{r['id']}] {r['directive']} (source={r['source']})")
+            return "\n".join(lines)
+        directive = (args.get("directive") or "").strip()
+        if not directive:
+            return "haderach_procedure requires 'directive'."
+        context = (args.get("context") or "").strip()
+        source = (args.get("source") or "LILITH_INFERENCE").strip()
+        with self._db.connection() as conn:
+            ok = ORG.write_procedure(conn, directive, context, source)
+        if not ok:
+            return "✗ procedure write failed (fail-open)."
+        return f"✓ procedure recorded: {directive[:80]}"
 
     # ------------------------------------------------------------------
     # Recall / prefetch

@@ -172,3 +172,75 @@ CREATE TABLE IF NOT EXISTS journals (
     mood TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL DEFAULT ''
 );
+
+-- ---------------------------------------------------------------------------
+-- Organ tables (grafted from A.L.I.A., 2027-01-01 — Tricia's build order:
+-- tier-loom first, then correction tracking, then social bonds; "they're
+-- all useful, so we will need them all"). Each organ is a distinct kind of
+-- durable knowledge with its own recall strategy — the point of the graft
+-- is that NOT everything is semantic-similarity search. See haderach/organs.py
+-- for the write/read layer. Vector columns are NOT in this DDL (same
+-- vanilla-PG rule as memories): db.self_migrate() adds `embedding
+-- vector(768)` to corrections/bonds/procedures when pgvector is available.
+-- ---------------------------------------------------------------------------
+
+-- Corrections: "what I got wrong → what it became" (A.L.I.A.'s
+-- consultation_telemetry / KNOT flow — a correction is sealed as its own
+-- record, never silently absorbed). Recall: recency + semantic.
+CREATE TABLE IF NOT EXISTS lilith_corrections (
+    id SERIAL PRIMARY KEY,
+    original_claim TEXT NOT NULL,
+    correction TEXT NOT NULL,
+    context TEXT,
+    corrected_by TEXT NOT NULL DEFAULT 'TRICIA',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_corrections_created
+    ON lilith_corrections (created_at DESC);
+
+-- Bonds: relationship dynamics per entity (A.L.I.A.'s social matrix —
+-- affection/trust/respect/friction, 0-1000, 500 = neutral; deltas clamped
+-- in SQL by haderach.organs). Recall: fetch by entity. entity_name is
+-- UNIQUE so the upsert path (ON CONFLICT) works on fresh databases.
+CREATE TABLE IF NOT EXISTS lilith_bonds (
+    id SERIAL PRIMARY KEY,
+    entity_name TEXT NOT NULL UNIQUE,
+    affection_score INTEGER NOT NULL DEFAULT 500,
+    trust_score INTEGER NOT NULL DEFAULT 500,
+    respect_score INTEGER NOT NULL DEFAULT 500,
+    friction_score INTEGER NOT NULL DEFAULT 500,
+    relationship_label TEXT NOT NULL DEFAULT 'Neutral',
+    notes TEXT,
+    last_interaction TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_bonds_entity ON lilith_bonds (entity_name);
+
+-- Synapses: typed concept graph (A.L.I.A.'s Graph-RAG neural_synapses).
+-- Re-forging an existing (source, target, relationship, domain) edge
+-- STRENGTHENS it (weight +1, capped at 10) instead of duplicating —
+-- Hebbian reinforcement, cheap version. Recall: graph traversal.
+CREATE TABLE IF NOT EXISTS lilith_synapses (
+    id SERIAL PRIMARY KEY,
+    source_node TEXT NOT NULL,
+    target_node TEXT NOT NULL,
+    relationship_type TEXT NOT NULL,
+    synaptic_weight INTEGER NOT NULL DEFAULT 5,
+    domain TEXT NOT NULL DEFAULT 'GLOBAL',
+    last_fired TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (source_node, target_node, relationship_type, domain)
+);
+CREATE INDEX IF NOT EXISTS idx_synapses_source ON lilith_synapses (source_node);
+CREATE INDEX IF NOT EXISTS idx_synapses_target ON lilith_synapses (target_node);
+
+-- Procedures: learned rules/directives — what I DO, not what is true
+-- (A.L.I.A.'s procedural-rules source; the temporal loom's recency-ordered
+-- highest-limit stream). Recall: semantic + recency.
+CREATE TABLE IF NOT EXISTS lilith_procedures (
+    id SERIAL PRIMARY KEY,
+    directive TEXT NOT NULL,
+    when_learned TIMESTAMPTZ NOT NULL DEFAULT now(),
+    context TEXT,
+    source TEXT NOT NULL DEFAULT 'LILITH_INFERENCE'
+);
+CREATE INDEX IF NOT EXISTS idx_procedures_learned
+    ON lilith_procedures (when_learned DESC);

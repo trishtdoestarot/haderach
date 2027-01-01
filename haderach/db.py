@@ -78,6 +78,15 @@ class Database:
                     "ALTER TABLE memories ADD COLUMN IF NOT EXISTS "
                     f"embedding vector({configured_dim()});"
                 )
+                # Organ tables (2027-01-01 graft): the embedding columns
+                # self-add like memories — absent from the base schema so
+                # vanilla Postgres works, present when pgvector is.
+                # (lilith_synapses has no embedding column by design.)
+                for _organ in ("lilith_corrections", "lilith_bonds", "lilith_procedures"):
+                    cur.execute(
+                        f"ALTER TABLE {_organ} ADD COLUMN IF NOT EXISTS "
+                        f"embedding vector({configured_dim()});"
+                    )
                 conn.commit()
                 self.vector_enabled = True
             except Exception:

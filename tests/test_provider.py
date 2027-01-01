@@ -38,11 +38,21 @@ def test_version_fallback_to_plugin_yaml():
     """The deployed copy is where ``test_version`` cannot run — a
     file-based share sync can drop ``haderach/VERSION`` (2026-12-31: live
     copy said 0.2.0 while ``plugin.yaml`` said 0.2.1). The runtime read
-    must fall back to ``plugin.yaml`` instead of crashing the import."""
+    must fall back to ``plugin.yaml`` instead of crashing the import.
+
+    Version-agnostic: the expected value is read from ``plugin.yaml``
+    itself, so a version bump never breaks this pin (2027-01-01: was a
+    hardcoded "0.2.1" literal)."""
     import importlib
+    import re as _re
     from pathlib import Path
 
     import haderach
+
+    plugin_yaml = Path(__file__).resolve().parent.parent / "plugin.yaml"
+    m = _re.search(r"^\s*version:\s*(\S+)", plugin_yaml.read_text(encoding="utf-8"), _re.M)
+    assert m, "plugin.yaml has no version line"
+    expected = m.group(1)
 
     vfile = Path(haderach.__file__).with_name("VERSION")
     stashed = vfile.with_name("VERSION.hermes-test-bak")
@@ -50,11 +60,11 @@ def test_version_fallback_to_plugin_yaml():
     vfile.rename(stashed)
     try:
         importlib.reload(haderach)
-        assert haderach.__version__ == "0.2.1"  # from plugin.yaml
+        assert haderach.__version__ == expected  # from plugin.yaml
     finally:
         stashed.rename(vfile)
         importlib.reload(haderach)
-        assert haderach.__version__ == "0.2.1"  # from the VERSION file
+        assert haderach.__version__ == expected  # from the VERSION file
 
 
 def test_provider_identity(provider):
@@ -73,6 +83,12 @@ def test_tool_schemas_shape(provider):
         "haderach_affect",
         "haderach_emotion",
         "haderach_loom",
+        # organs (A.L.I.A. graft, 2027-01-01): one tool per organ with an
+        # ``action`` param — corrections / bonds / synapses / procedures.
+        "haderach_correct",
+        "haderach_bond",
+        "haderach_synapse",
+        "haderach_procedure",
         # cutover aliases (Lilith's covenant tool names)
         "remember_covenant",
         "query_covenant_memory",
