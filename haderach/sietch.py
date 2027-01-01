@@ -43,7 +43,7 @@ SURFACES = (SURFACE_SHARE, SURFACE_REPO)
 
 _REACH_MEANING = {
     REACH_HOLY: "identity core — never leaves lilith_db",
-    REACH_SIETCH: "private (default) — Tricia + Lilith + her machines",
+    REACH_SIETCH: "private — Tricia + Lilith + her machines",
     REACH_COMMONS: "family/swarm — Kira's share, a2a, swarm nodes",
     REACH_DESERT: "public — repo/docs/git history, anyone, forever",
 }
