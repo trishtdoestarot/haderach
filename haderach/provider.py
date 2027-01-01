@@ -138,19 +138,40 @@ class HaderachProvider(MemoryProvider):
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
-    def is_available(self) -> bool:
-        """True when psycopg2 is importable and the database answers."""
+    def diagnose(self) -> Dict[str, Any]:
+        """Structured availability check WITH the specific reason.
+
+        Goes beyond the bare bool (``is_available``) so a "provider
+        unavailable" signal is actionable instead of a guess: it tells the
+        operator *why* — driver missing vs. DB unreachable vs. auth failure —
+        and at which stage. Available on demand (not once-per-process), so the
+        reason can be re-reported on every ``haderach_state`` call (Lilith's
+        ask #4b). Stages: ``ok`` | ``import`` (psycopg2 missing) |
+        ``connect`` (database did not answer).
+        """
         try:
             import psycopg2  # noqa: F401
-        except ImportError:
-            return False
+        except ImportError as e:
+            return {
+                "available": False,
+                "stage": "import",
+                "reason": f"psycopg2 driver not importable: {e}",
+            }
         try:
             db = self._db or Database()
             conn = db.connect()
             conn.close()
-            return True
-        except Exception:
-            return False
+            return {"available": True, "stage": "ok", "reason": None}
+        except Exception as e:
+            return {
+                "available": False,
+                "stage": "connect",
+                "reason": f"{type(e).__name__}: {e}",
+            }
+
+    def is_available(self) -> bool:
+        """True when psycopg2 is importable and the database answers."""
+        return self.diagnose()["available"]
 
     def initialize(self, session_id: str, **kwargs) -> None:
         self._session_id = session_id
@@ -1091,6 +1112,17 @@ class HaderachProvider(MemoryProvider):
             return "\n".join(lines)
 
     def _tool_state(self) -> str:
+        # Surface the *reason* when the provider is down (Lilith's ask #4b):
+        # a bare "unavailable" is not actionable; this tells the operator
+        # whether it's the driver, the connection, or auth — and it's
+        # re-reportable on every call, not once-per-process.
+        diag = self.diagnose()
+        if not diag["available"]:
+            return (
+                f"HADERACH STATE (provider={self.name})\n"
+                f"  provider: UNAVAILABLE at stage '{diag['stage']}' — {diag['reason']}\n"
+                "  (no DB stats available — fix the above, then re-run haderach_state)"
+            )
         with self._db.connection() as conn:
             summary = R.state_summary(conn)
             try:
