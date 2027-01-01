@@ -1366,13 +1366,20 @@ class HaderachProvider(MemoryProvider):
         with self._cache_lock:
             cached = self._prefetch_cache.pop(key, None)  # one-shot: served once
         if cached is not None:
-            return render_prefetch(
+            text = render_prefetch(
                 query, cached.get("memories"), cached.get("conflicts")
             )
-        fetched = self._prefetch_fetch(query)
-        if fetched is None:
-            return None
-        return render_prefetch(query, fetched[0], fetched[1])
+        else:
+            fetched = self._prefetch_fetch(query)
+            text = render_prefetch(query, fetched[0], fetched[1]) if fetched else None
+        # Increment 2 (2026-12-31): the STM window rides this rail — the live
+        # stream fed back before every turn (Tricia: "window first, then
+        # agency"). Fail-open both ways: the window never blocks the recall,
+        # and the recall never blocks the window.
+        window = self._stm_window_section(session_id or self._session_id or "")
+        if window:
+            text = f"{text}\n\n{window}" if text else window
+        return text
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
         """Background recall pre-warm (port of Lilith's queue_prefetch).
@@ -1398,6 +1405,44 @@ class HaderachProvider(MemoryProvider):
 
         threading.Thread(target=_bg, daemon=True).start()
         return None
+
+    def _stm_window_section(self, session_id: str) -> str:
+        """[STM WINDOW] — the live stream, fed back before the turn.
+
+        Increment 2 of the continuity braid (Tricia, 2026-12-31: "window
+        first, then agency"). Subprocesses the profile's stm_window.py —
+        the organ that joins the four streams (words / reflexes / thoughts /
+        repetition) from lcm.db + lilith_db — and returns its rendered
+        block, or "" when disabled, missing, or broken. Fail-open: a broken
+        window never blocks the recall prefetch.
+
+        Config (HADERACH_* env only — module invariant):
+          HADERACH_STM_WINDOW — path to stm_window.py (unset → skipped)
+          HADERACH_STM=false  — disable the section
+        """
+        try:
+            if os.getenv("HADERACH_STM", "true").strip().lower() in (
+                "0", "false", "no", "off",
+            ):
+                return ""
+            script = os.getenv("HADERACH_STM_WINDOW", "").strip()
+            if not script or not os.path.exists(script):
+                return ""
+            import subprocess
+            import sys as _sys
+            proc = subprocess.run(
+                [_sys.executable, script, "--session", session_id or ""],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                encoding="utf-8",
+                errors="replace",
+            )
+            out = (proc.stdout or "").strip()
+            return out if proc.returncode == 0 and out else ""
+        except Exception as e:
+            logger.debug("haderach stm window unavailable: %s", e)
+            return ""
 
     # ------------------------------------------------------------------
     # Persistence
