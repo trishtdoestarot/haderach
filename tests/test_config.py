@@ -55,8 +55,12 @@ def test_process_env_legacy_postgres(monkeypatch):
 
 # ---------------------------------------------------- dotenv (ask #4a)
 def test_dotenv_used_when_process_env_absent(monkeypatch):
+    # The full credential set — NAME was missing from this list, so a shell
+    # env carrying HADERACH_DB_NAME (the gateway's does) leaked past the
+    # "process env absent" premise and broke the pin (2027-01-01).
     for k in ("HADERACH_DB_HOST", "POSTGRES_HOST", "HADERACH_DB_PASSWORD",
-              "POSTGRES_PASSWORD", "HADERACH_DB_USER", "POSTGRES_USER"):
+              "POSTGRES_PASSWORD", "HADERACH_DB_USER", "POSTGRES_USER",
+              "HADERACH_DB_NAME", "POSTGRES_DB"):
         monkeypatch.delenv(k, raising=False)
     dot = {
         "HADERACH_DB_HOST": "dotenv.host",

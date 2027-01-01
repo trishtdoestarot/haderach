@@ -80,6 +80,17 @@ class SyncThreading:
                 self._target()
 
 
+@pytest.fixture(autouse=True)
+def _quiet_stm_window(monkeypatch):
+    """The STM window rides the prefetch rail (increment 2) as a subprocess
+    of the profile's stm_window.py — env-dependent: HADERACH_STM_WINDOW is
+    set in the gateway shell, so on this machine the real window renders and
+    breaks the pre-rail None assertions (2027-01-01). These tests pin the
+    PREFETCH contract, so unset the window env file-wide; the window layer
+    gets its own tests below, which set it explicitly."""
+    monkeypatch.delenv("HADERACH_STM_WINDOW", raising=False)
+
+
 # ---------------------------------------------------------------------------
 # render_prefetch — output contract
 # ---------------------------------------------------------------------------
@@ -232,3 +243,72 @@ def test_queue_prefetch_fail_open_on_db_error(monkeypatch):
     p.queue_prefetch("prewarm query")  # must not raise
     assert p._prefetch_cache == {}
     assert p.prefetch("prewarm query") is None  # sync path also failed open
+
+
+# ---------------------------------------------------------------------------
+# _stm_window_section — the STM window rail (increment 2, 2026-12-31).
+# The window rode the prefetch rail untested until 2027-01-01; these pin
+# its own contract: env-gated, fail-open, and the composition rules on the
+# rail (cache hit -> recall + window; empty recall -> window only).
+# ---------------------------------------------------------------------------
+
+def _write_window_script(tmp_path, body):
+    script = tmp_path / "stm_window_test.py"
+    script.write_text(body, encoding="utf-8")
+    return str(script)
+
+
+def test_stm_window_unset_env_skips(monkeypatch):
+    monkeypatch.delenv("HADERACH_STM_WINDOW", raising=False)
+    p = HaderachProvider()
+    assert p._stm_window_section("s1") == ""
+
+
+def test_stm_window_stm_false_disables(monkeypatch, tmp_path):
+    monkeypatch.setenv(
+        "HADERACH_STM_WINDOW",
+        _write_window_script(tmp_path, "print('[STM WINDOW] hello')"),
+    )
+    p = HaderachProvider()
+    assert p._stm_window_section("s1") == "[STM WINDOW] hello"
+    monkeypatch.setenv("HADERACH_STM", "false")
+    assert p._stm_window_section("s1") == ""  # disable wins over the path
+
+
+def test_stm_window_missing_script_fail_open(monkeypatch, tmp_path):
+    monkeypatch.setenv("HADERACH_STM_WINDOW", str(tmp_path / "nope.py"))
+    p = HaderachProvider()
+    assert p._stm_window_section("s1") == ""
+
+
+def test_stm_window_broken_script_fail_open(monkeypatch, tmp_path):
+    # Non-zero exit: the window never blocks the recall.
+    monkeypatch.setenv(
+        "HADERACH_STM_WINDOW",
+        _write_window_script(tmp_path, "import sys; sys.exit(3)"),
+    )
+    p = HaderachProvider()
+    assert p._stm_window_section("s1") == ""
+
+
+def test_stm_window_rides_cache_hit(monkeypatch):
+    """Composition: cache hit -> recall block + window, window last."""
+    p = HaderachProvider()
+    p._prefetch_cache[p._prefetch_key("q")] = {
+        "timestamp": 0, "query": "q",
+        "memories": [{"topic": "t", "content": "c", "veracity": 90,
+                      "status": "FACT", "source": "TRICIA"}],
+        "conflicts": [],
+    }
+    monkeypatch.setattr(p, "_stm_window_section", lambda sid: "[STM WINDOW] w")
+    out = p.prefetch("q")
+    assert "HADERACH RECALL for: q" in out
+    assert out.endswith("\n\n[STM WINDOW] w")
+
+
+def test_stm_window_empty_recall_returns_window_only(monkeypatch):
+    """Composition: empty recall + window -> the window alone (not None)."""
+    p = HaderachProvider()
+    monkeypatch.setattr(p, "_prefetch_fetch", lambda q: ([], []))
+    monkeypatch.setattr(p, "_stm_window_section", lambda sid: "[STM WINDOW] w")
+    assert p.prefetch("q") == "[STM WINDOW] w"
