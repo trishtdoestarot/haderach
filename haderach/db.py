@@ -68,6 +68,14 @@ class Database:
                 "ALTER TABLE memories ADD COLUMN IF NOT EXISTS related_near_dups "
                 "INTEGER[] DEFAULT '{}'::integer[];"
             )
+            # Sietch layer (2027-01-01): reach is a gate dimension — how far
+            # a memory travels (HOLY/SIETCH/COMMONS/DESERT). Pre-Sietch DBs
+            # self-add it, defaulting to the private SIETCH tier so no existing
+            # row silently becomes public.
+            cur.execute(
+                "ALTER TABLE memories ADD COLUMN IF NOT EXISTS "
+                "reach TEXT NOT NULL DEFAULT 'SIETCH';"
+            )
             conn.commit()  # commit schema DDL BEFORE the vector attempt:
                            # a failed statement aborts the transaction, and a
                            # later commit on an aborted transaction rolls back

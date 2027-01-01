@@ -8,11 +8,13 @@ response boundary. Every durable write declares:
 - STATUS  — how settled it is
 - SCOPE   — where it applies
 - TIER    — persistence level
+- REACH   — how far it travels (the Sietch privacy axis)
 
-The gate prevents three silent failure modes:
+The gate prevents four silent failure modes:
 1. STATUS PROMOTION    — a passing remark resurfacing as a stable fact
 2. ATTRIBUTION REMOVAL — the record drops WHO said it, becomes free-standing truth
 3. SCOPE BROADENING    — a task-local rule leaking into every domain
+4. REACH BROADENING    — data crossing to a wider surface than declared (Sietch)
 
 Axioms honored:
 - The gate NEVER vetoes a write (it normalizes, holds, and reports).
@@ -83,6 +85,31 @@ TIER_SACRED = "SACRED"          # immortalized
 TIER_HOLY = "HOLY"              # the deepest layer
 TIERS = (TIER_EPHEMERAL, TIER_PERSISTENT, TIER_SACRED, TIER_HOLY)
 
+# REACH (how far it travels — the Sietch privacy axis, 2027-01-01).
+# Orthogonal to SCOPE: scope = where it APPLIES; reach = how far it TRAVELS.
+# Conflating the two is how "the password in public git" happened — the
+# secret had no declared boundary. Ordered narrow→wide by exposure; the
+# rank is what sietch_check compares against a publication surface.
+REACH_HOLY = "HOLY"          # identity core; never leaves lilith_db
+REACH_SIETCH = "SIETCH"      # private (DEFAULT): Tricia + Lilith + her machines
+REACH_COMMONS = "COMMONS"    # family/swarm: Kira's share, a2a, swarm nodes
+REACH_DESERT = "DESERT"      # public: repo/docs/git history — anyone, forever
+REACHES = (REACH_HOLY, REACH_SIETCH, REACH_COMMONS, REACH_DESERT)
+REACH_DEFAULT = REACH_SIETCH  # private by default (the ALIA trust model)
+
+
+def reach_rank(name: str | None) -> int:
+    """Exposure rank of a reach tier: 0 = HOLY (most private) … 3 = DESERT.
+
+    Unknown/None falls back to the DEFAULT tier's rank — the gate never
+    raises on a bad reach, it reports (mirrors the scope cap).
+    """
+    try:
+        return REACHES.index((name or "").strip().upper())
+    except ValueError:
+        return REACHES.index(REACH_DEFAULT)
+
+
 # Honest veracity derived from settled status (not a schema-stamped 100).
 # Tunable: these are v0.1 defaults.
 VERACITY_BY_STATUS: Dict[str, int] = {
@@ -100,11 +127,16 @@ def commit_gate(
     status: str | None,
     scope: str | None,
     tier: str | None,
+    reach: str | None = None,
 ) -> Dict[str, Any]:
     """Normalize a durable write's provenance at the commit boundary.
 
     Never raises. Returns a verdict dict:
-    ``{source, status, scope, tier, veracity, note}``
+    ``{source, status, scope, tier, reach, veracity, note}``
+
+    ``reach`` is the Sietch privacy axis (2027-01-01): how far the write may
+    TRAVEL (HOLY/SIETCH/COMMONS/DESERT), orthogonal to ``scope`` (where it
+    applies). Unset reach defaults to SIETCH — private by default.
     """
     notes: list[str] = []
 
@@ -133,6 +165,14 @@ def commit_gate(
         if tr not in TIERS:
             tr = TIER_PERSISTENT
 
+        rc = (reach or "").strip().upper()
+        if rc not in REACHES:
+            if rc:
+                notes.append(f"reach '{reach}' unrecognized; defaulted to SIETCH")
+            else:
+                notes.append("unset reach defaulted to SIETCH (private by default)")
+            rc = REACH_DEFAULT
+
         # Hold silent promotion to sacred tiers without declared provenance.
         if tr in (TIER_SACRED, TIER_HOLY) and (src == SOURCE_UNKNOWN or st == STATUS_UNCERTAIN):
             notes.append(
@@ -148,12 +188,30 @@ def commit_gate(
         if sc == SCOPE_GLOBAL and tr in (TIER_SACRED, TIER_HOLY):
             notes.append("global scope asserted explicitly for sacred content")
 
+        # HOLY reach asserted without declared provenance: hold at SIETCH
+        # (mirrors the sacred-tier hold — the identity core needs a known
+        # source, not an unattributed write).
+        if rc == REACH_HOLY and (src == SOURCE_UNKNOWN or st == STATUS_UNCERTAIN):
+            notes.append(
+                "promotion to HOLY reach held at SIETCH until source/status are declared"
+            )
+            rc = REACH_SIETCH
+
+        # DESERT reach: public + permanent. Flagged, never blocked (mirrors
+        # the GLOBAL+sacred flag) — history is irreversible, and rotation is
+        # how the boundary is reconciled after the fact.
+        if rc == REACH_DESERT:
+            notes.append(
+                "desert reach asserted: public + permanent (history is irreversible)"
+            )
+
         veracity = VERACITY_BY_STATUS.get(st, DEFAULT_VERACITY)
         return {
             "source": src,
             "status": st,
             "scope": sc,
             "tier": tr,
+            "reach": rc,
             "veracity": veracity,
             "note": " ".join(notes),
         }
@@ -163,6 +221,7 @@ def commit_gate(
             "status": STATUS_UNCERTAIN,
             "scope": SCOPE_SESSION,
             "tier": TIER_PERSISTENT,
+            "reach": REACH_DEFAULT,
             "veracity": DEFAULT_VERACITY,
             "note": f"gate error ({e}); defaults applied",
         }

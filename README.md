@@ -30,7 +30,7 @@ no agent-specific identity, no hardcoded credentials, no hardcoded paths.
    state the claim with *more* authority than the user gave it. Controls
    belong on what agents **write**, not just what they say. Every
    `haderach_remember` write passes the commit gate, which normalizes
-   `source / status / scope / tier` and assigns an honest veracity score.
+   `source / status / scope / tier / reach` and assigns an honest veracity score.
    The gate never vetoes: it holds risky promotions and reports why.
 4. **LCM-aware.** The full transcript is checkpointed to Postgres *before*
    Hermes-LCM compresses the context window. Lossless archive + lossy
@@ -90,13 +90,18 @@ to deterministic text search otherwise).
 
 | Tool | Purpose |
 |---|---|
-| `haderach_remember` | Persist a durable memory. Commit gate normalizes provenance (source/status/scope/tier → veracity). Optional `supersedes: <id>` links the new memory as replacement; near-duplicates are flagged, never rewritten. |
+| `haderach_remember` | Persist a durable memory. Commit gate normalizes provenance (source/status/scope/tier/reach → veracity). Optional `supersedes: <id>` links the new memory as replacement; near-duplicates are flagged, never rewritten. |
 | `haderach_recall` | Hybrid search: text + semantic (pgvector → HNSW → cosine, fused via RRF), with supersession annotations, open-conflict report, and fall-through to verbatim hash-chained transcript chunks. |
 | `haderach_associate` | Navigate the memory graph FROM a stored memory id — deterministic associative recall ("what is connected to this experience?"). LLM-free. |
 | `haderach_state` | Table counts + embedded count + HNSW graph stats + full hash-chain integrity verification. |
 | `haderach_affect` | Record an affect observation and shift PAD state (valence/arousal/dominance, 0-100). Explicit `pad_deltas`/`stress`/`focus` always apply; otherwise a keyword heuristic derives the shift. Persists in Postgres and biases recall via affective warp. |
 | `haderach_emotion` | Report current affective state (PAD + emergent emotion) and recent affect observations. |
 | `haderach_loom` | The Loom (weaving subsystem) state: pinned identity core (HOLY/SACRED — always-on memory prefix), durable working set of loaded threads, active threads, and keep/swap config (Jaccard overlap vs `HADERACH_LOOM_SWAP_SIMILARITY`). Working set persists across restarts. |
+| `haderach_correct` | The corrections organ: "what I got wrong → what it became" — sealed as its own record, never silently absorbed into a memory. `action=write` / `action=recent`. |
+| `haderach_bond` | The bonds organ: relationship dynamics per entity (affection/trust/respect/friction, 0-1000, 500 = neutral). `action=update` / `get` / `list`. |
+| `haderach_synapse` | The synapses organ: typed concept graph (A.L.I.A. Graph-RAG). `action=forge` (re-forging an edge strengthens it) / `traverse`. |
+| `haderach_procedure` | The procedures organ: learned rules/directives — what the agent DOES, not what is true. `action=write` / `recent`. |
+| `haderach_sietch` | The Sietch privacy layer: publication-boundary reach check — `action=check` (may these items cross to COMMONS/DESERT?) + `action=ladder` (the reach tiers). Never blocks — reports. |
 
 ## How it works
 
@@ -129,7 +134,7 @@ HADERACH STATE (provider=haderach)
 
 ## The commit gate
 
-Every durable write declares four things; the gate normalizes them and
+Every durable write declares five things; the gate normalizes them and
 assigns honest veracity (never a schema-stamped 100):
 
 - **SOURCE** — `USER | AGENT | OBSERVATION | DOCUMENT | UNKNOWN`
@@ -142,9 +147,45 @@ assigns honest veracity (never a schema-stamped 100):
 - **TIER** — `EPHEMERAL | PERSISTENT | SACRED | HOLY`
   (silent promotion to SACRED/HOLY without declared source+status is held
   at PERSISTENT)
+- **REACH** — `HOLY | SIETCH | COMMONS | DESERT` (the Sietch privacy axis:
+  how far the memory TRAVELS, orthogonal to SCOPE's where-it-APPLIES. Unset
+  defaults to SIETCH — private by default. HOLY without declared provenance
+  is held at SIETCH; DESERT is flagged — public + permanent.)
 
 Failure modes the gate prevents: silent status promotion, attribution
-removal, and scope broadening.
+removal, scope broadening, and reach broadening (data crossing to a wider
+surface than declared).
+
+## The Sietch layer
+
+Privacy is a *reach* axis, not a scope axis. **Scope** says where a memory
+applies; **reach** says how far it may travel. Conflating them is how a
+secret ends up in public git with no declared boundary. The ladder, narrow
+to wide:
+
+| Reach | Meaning |
+|---|---|
+| `HOLY` | identity core — never leaves `lilith_db` |
+| `SIETCH` | private (default) — you, the agent, your machines |
+| `COMMONS` | family/swarm — the share, a2a, swarm nodes |
+| `DESERT` | public — repo/docs/git history, anyone, forever |
+
+The commit gate holds the *write* boundary (a `HOLY` reach without declared
+provenance is held at SIETCH; `DESERT` is flagged — history is irreversible).
+The **publication check** (`haderach_sietch`, `sietch.sietch_check`) guards
+the boundary where data actually crosses — mirror-to-share (COMMONS) and
+push-to-repo (DESERT):
+
+- an item may travel to a surface **no wider than its declared reach** —
+  crossing wider is flagged (*reach broadening*), never blocked;
+- a `credential` never crosses to DESERT (the env-sourced-config pattern is
+  this rule made mechanical — no plaintext credential in public);
+- it reports, like the gate: *never vetoes, holds the crossing visible.*
+
+The pilot case is the password itself — a *Chakobsa* word (the secret tongue,
+spoken inside the sietch) that traveled to the desert before anyone decided
+it should. Rotation makes the old key dead so the desert can keep hearing it
+harmlessly.
 
 ## Honcho comparison
 

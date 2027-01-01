@@ -89,6 +89,8 @@ def test_tool_schemas_shape(provider):
         "haderach_bond",
         "haderach_synapse",
         "haderach_procedure",
+        # Sietch privacy layer (2027-01-01): publication-boundary reach check.
+        "haderach_sietch",
         # cutover aliases (Lilith's covenant tool names)
         "remember_covenant",
         "query_covenant_memory",

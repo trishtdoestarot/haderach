@@ -42,6 +42,7 @@ from . import router as RT
 from . import loom as L
 from . import loop as LP
 from . import organs as ORG
+from . import sietch as SI
 from .chunking import split_into_chunks
 from .config import Config
 from .db import Database
@@ -217,8 +218,8 @@ class HaderachProvider(MemoryProvider):
                 "name": "haderach_remember",
                 "description": (
                     "Persist a durable memory with provenance. The commit gate "
-                    "normalizes source/status/scope/tier and assigns an honest "
-                    "veracity score. Gate never vetoes: it holds risky "
+                    "normalizes source/status/scope/tier/reach and assigns an "
+                    "honest veracity score. Gate never vetoes: it holds risky "
                     "promotions and reports why."
                 ),
                 "parameters": {
@@ -234,6 +235,8 @@ class HaderachProvider(MemoryProvider):
                               "description": "SESSION | TOPIC | DOMAIN | GLOBAL"},
                     "tier": {"type": "string", "default": "PERSISTENT",
                              "description": "EPHEMERAL | PERSISTENT | SACRED | HOLY"},
+                    "reach": {"type": "string", "default": "SIETCH",
+                              "description": "HOLY | SIETCH | COMMONS | DESERT — how far this memory may TRAVEL (the Sietch privacy axis, orthogonal to scope). SIETCH = private (default): Tricia + Lilith + her machines. DESERT = public repo/history."},
                     "supersedes": {"type": "integer", "description":
                              "Optional id of an existing memory this one REPLACES "
                              "(e.g. updated value/date). Links both sides; the old "
@@ -430,6 +433,26 @@ class HaderachProvider(MemoryProvider):
                               "description": "recent: how many"},
                 },
             },
+            {
+                "name": "haderach_sietch",
+                "description": (
+                    "The Sietch privacy layer. action=check: may these items "
+                    "cross to a publication surface (COMMONS = the share/a2a, "
+                    "DESERT = the public repo)? Reports reach broadening — data "
+                    "traveling wider than declared; credentials never cross to "
+                    "DESERT. action=ladder: the reach tiers (HOLY/SIETCH/"
+                    "COMMONS/DESERT). Never blocks — reports, like the gate."
+                ),
+                "parameters": {
+                    "action": {"type": "string", "default": "check",
+                               "description": "check | ladder"},
+                    "surface": {"type": "string",
+                                "description": "check: COMMONS (share) or DESERT (repo)"},
+                    "items": {"type": "string",
+                              "description": "check: JSON array of {name, reach, kind}. "
+                                             "kind=credential never crosses to DESERT."},
+                },
+            },
         ]
         # Strict OpenAI-compatible endpoints (pydantic-validated local model
         # servers) reject tool schemas whose ``parameters`` is not a JSON
@@ -482,6 +505,8 @@ class HaderachProvider(MemoryProvider):
             return self._tool_synapse(args)
         if tool_name == "haderach_procedure":
             return self._tool_procedure(args)
+        if tool_name == "haderach_sietch":
+            return self._tool_sietch(args)
         return f"Unknown tool: {tool_name}"
 
     def _tool_remember(self, args: Dict[str, Any]) -> str:
@@ -494,6 +519,7 @@ class HaderachProvider(MemoryProvider):
             args.get("status"),
             args.get("scope"),
             args.get("tier"),
+            args.get("reach"),
         )
         # Phase 2: local embedding on the write path (None when unavailable —
         # recall then degrades to text-only for this memory).
@@ -513,7 +539,7 @@ class HaderachProvider(MemoryProvider):
         with self._db.connection() as conn:
             cur = conn.cursor()
             cols = ["topic", "content", "source", "status", "scope", "tier",
-                    "veracity", "gate_note"]
+                    "reach", "veracity", "gate_note"]
             vals: List[Any] = [
                 topic,
                 content,
@@ -521,6 +547,7 @@ class HaderachProvider(MemoryProvider):
                 verdict["status"],
                 verdict["scope"],
                 verdict["tier"],
+                verdict["reach"],
                 verdict["veracity"],
                 verdict["note"],
             ]
@@ -621,7 +648,8 @@ class HaderachProvider(MemoryProvider):
         lines = [
             f"✓ Remembered (id {mem_id})",
             f"  gate: source={verdict['source']} status={verdict['status']} "
-            f"scope={verdict['scope']} tier={verdict['tier']} veracity={verdict['veracity']}",
+            f"scope={verdict['scope']} tier={verdict['tier']} reach={verdict['reach']} "
+            f"veracity={verdict['veracity']}",
             f"  {embed_line}",
         ]
         if verdict["note"]:
@@ -1633,6 +1661,47 @@ class HaderachProvider(MemoryProvider):
         if not ok:
             return "✗ procedure write failed (fail-open)."
         return f"✓ procedure recorded: {directive[:80]}"
+
+    def _tool_sietch(self, args: Dict[str, Any]) -> str:
+        """The Sietch privacy layer: publication-boundary reach check."""
+        action = (args.get("action") or "check").strip().lower()
+        if action == "ladder":
+            lines = ["--- SIETCH REACH LADDER (narrow → wide) ---"]
+            for row in SI.reach_ladder():
+                default = "  (default)" if row["reach"] == SI.REACH_DEFAULT else ""
+                lines.append(
+                    f"  {row['rank']} {row['reach']}{default} — {row['meaning']}"
+                )
+            return "\n".join(lines)
+        # check (default)
+        surface = (args.get("surface") or "").strip()
+        if not surface:
+            return "haderach_sietch action=check requires 'surface' (COMMONS or DESERT)."
+        raw_items = args.get("items") or "[]"
+        if isinstance(raw_items, str):
+            try:
+                items = json.loads(raw_items)
+            except (json.JSONDecodeError, TypeError):
+                return f"haderach_sietch: 'items' is not valid JSON ({raw_items!r})."
+        else:
+            items = raw_items
+        if not isinstance(items, list):
+            return "haderach_sietch action=check: 'items' must be a JSON array."
+        flags, ok = SI.sietch_check(surface, items)
+        if ok:
+            return (
+                f"✓ sietch check: {len(items)} item(s) may cross to "
+                f"{surface.strip().upper()} — no reach broadening."
+            )
+        lines = [
+            f"--- SIETCH CHECK → {surface.strip().upper()} ({len(flags)} flag(s)) ---"
+        ]
+        for f in flags:
+            lines.append(f"  ⚠ {f}")
+        lines.append(
+            "  (never blocks — reports; narrow the reach or accept the crossing)"
+        )
+        return "\n".join(lines)
 
     # ------------------------------------------------------------------
     # Recall / prefetch

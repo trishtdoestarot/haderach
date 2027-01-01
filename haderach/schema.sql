@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS idx_chunks_session_seq ON chunks (session_id, seq);
 
 -- Memories: provenance-gated durable facts (the commit-gated write path).
--- source/status/scope/tier/veracity are normalized by haderach.gate.
+-- source/status/scope/tier/reach/veracity are normalized by haderach.gate.
+-- reach = the Sietch privacy axis (how far the memory travels; SIETCH default).
 -- embedding_json = canonical local embedding (JSONB, portable, Phase 2).
 CREATE TABLE IF NOT EXISTS memories (
     id SERIAL PRIMARY KEY,
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS memories (
     status TEXT NOT NULL DEFAULT 'UNCERTAIN',
     scope TEXT NOT NULL DEFAULT 'SESSION',
     tier TEXT NOT NULL DEFAULT 'PERSISTENT',
+    reach TEXT NOT NULL DEFAULT 'SIETCH',
     veracity INTEGER NOT NULL DEFAULT 50,
     gate_note TEXT NOT NULL DEFAULT '',
     data JSONB NOT NULL DEFAULT '{}'::jsonb,
