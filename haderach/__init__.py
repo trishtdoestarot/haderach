@@ -34,9 +34,41 @@ from .provider import HaderachProvider
 # Single source of truth for the version: haderach/VERSION — read by
 # pyproject.toml at build time ([tool.setuptools.dynamic]) and here at
 # runtime, so there is exactly one place to bump.
+#
+# The deployed copy is where ``test_version`` cannot run, and a file-based
+# share sync can drop the VERSION file (2026-12-31: live haderach/VERSION
+# said 0.2.0 while plugin.yaml said 0.2.1). So the runtime read falls back
+# to ``plugin.yaml`` (the plugin catalog) when the VERSION file is missing
+# or empty, and never raises at import time — a missing file must not break
+# a working deployment.
 from pathlib import Path as _Path
+import re as _re
 
-__version__ = _Path(__file__).with_name("VERSION").read_text(encoding="utf-8").strip()
+
+def _load_version() -> str:
+    vfile = _Path(__file__).with_name("VERSION")
+    try:
+        v = vfile.read_text(encoding="utf-8").strip()
+        if v:
+            return v
+    except OSError:
+        pass
+    # Fallback: the plugin catalog (repo root, one level above haderach/).
+    pfile = vfile.parent.parent / "plugin.yaml"
+    try:
+        m = _re.search(
+            r"^\s*version:\s*(\S+)",
+            pfile.read_text(encoding="utf-8"),
+            flags=_re.MULTILINE,
+        )
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    return "0.0.0"
+
+
+__version__ = _load_version()
 
 __all__ = [
     "HaderachProvider",

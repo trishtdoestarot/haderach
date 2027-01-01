@@ -468,6 +468,14 @@ provides, its failure mode, and its knobs.
   box.
 - **Failure mode:** graph build or traversal error → recall degrades one
   rung (fail-open, invariant #4).
+- **Backfill trap (two columns, one graph):** the `embedding` (pgvector)
+  column is a *mirror*; `embedding_json` (JSONB) is canonical, and the
+  `hnsw_cache` key is computed over `embedding_json` (count/min/max/
+  content-hash). Backfilling only the vector column never changes the key,
+  so the graph never invalidates and stays stale — rows carry vectors the
+  graph has never seen. A repair must fill **both** columns, then let
+  `ensure_hnsw` key invalidation rebuild. (Cost Lilith an evening of
+  archaeology, 2026-12-31.)
 - **Knobs:** `HADERACH_HNSW` (off → exact cosine tier).
 
 ### 5.5 Associative plasticity (Hebbian, LLM-free)
@@ -630,6 +638,16 @@ provides, its failure mode, and its knobs.
 - **Guarantees:** content stays append-only; links are governance
   metadata set by the write path; the most effective PASB mitigation —
   *editing the stored note* — has a mechanical form.
+- **Adjudication mechanics (the trap):** the near-dup line clears only
+  when `related_near_dups` is emptied on **both** rows, and
+  `conflict_report` keys the *adjudicated* rendering off the survivor's
+  `supersedes_id`. Setting only `superseded_by_id` on the flagged row
+  leaves the DB *looking* adjudicated while the conflict line still says
+  "unadjudicated." Full adjudication (what the write path's `supersedes`
+  argument does): survivor `supersedes_id = <flagged>`; flagged
+  `superseded_by_id = <survivor>`; **both** `related_near_dups = '{}'`.
+  The record outlives the resolution — nothing is erased. (Cost Lilith an
+  evening, 2026-12-31.)
 - **Knobs:** none (the `supersedes` argument is the API).
 
 ### 5.11 Export/import — migration as move, not re-judgement

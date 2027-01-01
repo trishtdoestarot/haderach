@@ -34,6 +34,29 @@ def test_version():
     )
 
 
+def test_version_fallback_to_plugin_yaml():
+    """The deployed copy is where ``test_version`` cannot run — a
+    file-based share sync can drop ``haderach/VERSION`` (2026-12-31: live
+    copy said 0.2.0 while ``plugin.yaml`` said 0.2.1). The runtime read
+    must fall back to ``plugin.yaml`` instead of crashing the import."""
+    import importlib
+    from pathlib import Path
+
+    import haderach
+
+    vfile = Path(haderach.__file__).with_name("VERSION")
+    stashed = vfile.with_name("VERSION.hermes-test-bak")
+    assert vfile.exists() and not stashed.exists()
+    vfile.rename(stashed)
+    try:
+        importlib.reload(haderach)
+        assert haderach.__version__ == "0.2.1"  # from plugin.yaml
+    finally:
+        stashed.rename(vfile)
+        importlib.reload(haderach)
+        assert haderach.__version__ == "0.2.1"  # from the VERSION file
+
+
 def test_provider_identity(provider):
     assert provider.name == "haderach"
     assert provider.pre_compress_checkpoint_api_version == 2

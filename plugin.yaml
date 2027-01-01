@@ -8,6 +8,14 @@ description: >
   pair with Hermes-LCM as the lossy context compressor.
 pip_dependencies:
   - psycopg2-binary
+  # Semantic recall (HNSW graph, cosine ranking, near-dup detection) — the
+  # organ embeds on every write. Without fastembed in the gateway venv every
+  # write degrades to text-only until backfilled (Lilith, 2026-12-31).
+  # fastembed pulls onnxruntime; both pinned to match the `semantic` extra
+  # in pyproject.toml so a fresh install embeds natively and survives a
+  # Hermes reinstall (no manual uv-install needed).
+  - fastembed>=0.9
+  - onnxruntime>=1.17
 requires_env: []
 schema:
   - name: db_host
