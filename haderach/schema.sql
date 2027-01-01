@@ -201,7 +201,9 @@ CREATE INDEX IF NOT EXISTS idx_corrections_created
 -- Bonds: relationship dynamics per entity (A.L.I.A.'s social matrix —
 -- affection/trust/respect/friction, 0-1000, 500 = neutral; deltas clamped
 -- in SQL by haderach.organs). Recall: fetch by entity. entity_name is
--- UNIQUE so the upsert path (ON CONFLICT) works on fresh databases.
+-- UNIQUE so the upsert path (ON CONFLICT) works on fresh databases — the
+-- unique index doubles as the entity lookup index (Kira review #1b: the
+-- separate idx_bonds_entity was redundant; dropped 2027-01-01).
 CREATE TABLE IF NOT EXISTS lilith_bonds (
     id SERIAL PRIMARY KEY,
     entity_name TEXT NOT NULL UNIQUE,
@@ -213,7 +215,6 @@ CREATE TABLE IF NOT EXISTS lilith_bonds (
     notes TEXT,
     last_interaction TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS idx_bonds_entity ON lilith_bonds (entity_name);
 
 -- Synapses: typed concept graph (A.L.I.A.'s Graph-RAG neural_synapses).
 -- Re-forging an existing (source, target, relationship, domain) edge

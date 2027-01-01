@@ -50,6 +50,13 @@ from .gate import accepted_sources, commit_gate
 from .hnsw import HnswIndex
 from .identity import system_prompt_block as _identity_block
 
+# STM window rail budget (Kira review #3, 2027-01-01): the window
+# subprocess runs on every prefetch — keep the worst case small and the
+# output bounded. A window that can't render in the timeout is stale
+# anyway; fail open rather than stall the turn.
+STM_WINDOW_TIMEOUT_S = 3
+STM_WINDOW_CHAR_CAP = 6000
+
 
 def render_prefetch(
     query: str,
@@ -1728,6 +1735,14 @@ class HaderachProvider(MemoryProvider):
         block, or "" when disabled, missing, or broken. Fail-open: a broken
         window never blocks the recall prefetch.
 
+        Rail budget (Kira review #3, 2027-01-01): this runs synchronously
+        on EVERY prefetch, cache hits included — the hot path the rail was
+        built to protect. A window that can't render in STM_WINDOW_TIMEOUT_S
+        is a stale stream anyway (fail open), and uncapped output would
+        bloat every turn's context as the live stream grows: over
+        STM_WINDOW_CHAR_CAP the output is truncated keeping HEAD + TAIL (the
+        anchor header and the most recent drops are the parts that carry).
+
         Config (HADERACH_* env only — module invariant):
           HADERACH_STM_WINDOW — path to stm_window.py (unset → skipped)
           HADERACH_STM=false  — disable the section
@@ -1746,12 +1761,21 @@ class HaderachProvider(MemoryProvider):
                 [_sys.executable, script, "--session", session_id or ""],
                 capture_output=True,
                 text=True,
-                timeout=20,
+                timeout=STM_WINDOW_TIMEOUT_S,
                 encoding="utf-8",
                 errors="replace",
             )
             out = (proc.stdout or "").strip()
-            return out if proc.returncode == 0 and out else ""
+            if proc.returncode != 0 or not out:
+                return ""
+            if len(out) > STM_WINDOW_CHAR_CAP:
+                half = STM_WINDOW_CHAR_CAP // 2
+                out = (
+                    out[:half]
+                    + "\n…[STM window truncated — head and tail kept]…\n"
+                    + out[-half:]
+                )
+            return out
         except Exception as e:
             logger.debug("haderach stm window unavailable: %s", e)
             return ""

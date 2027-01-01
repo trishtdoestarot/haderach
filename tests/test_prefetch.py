@@ -312,3 +312,25 @@ def test_stm_window_empty_recall_returns_window_only(monkeypatch):
     monkeypatch.setattr(p, "_prefetch_fetch", lambda q: ([], []))
     monkeypatch.setattr(p, "_stm_window_section", lambda sid: "[STM WINDOW] w")
     assert p.prefetch("q") == "[STM WINDOW] w"
+
+
+def test_stm_window_char_cap_keeps_head_and_tail(monkeypatch, tmp_path):
+    """Kira review #3: uncapped, a growing live stream bloats every turn's
+    context. Over the cap, output is truncated keeping head + tail (the
+    anchor header and the most recent drops are the parts that carry)."""
+    import haderach.provider as PV
+
+    body = (
+        "head_marker = 'H' * 100\n"
+        "mid = 'm' * 20000\n"
+        "tail_marker = 'T' * 100\n"
+        "print(head_marker + mid + tail_marker)\n"
+    )
+    monkeypatch.setenv("HADERACH_STM_WINDOW", _write_window_script(tmp_path, body))
+    monkeypatch.setattr(PV, "STM_WINDOW_CHAR_CAP", 1000)  # small cap, fast test
+    p = HaderachProvider()
+    out = p._stm_window_section("s1")
+    assert len(out) <= 1000 + len("\n…[STM window truncated — head and tail kept]…\n")
+    assert out.startswith("H")  # head (anchor side) preserved
+    assert out.rstrip().endswith("T")  # tail (most recent) preserved
+    assert "truncated" in out

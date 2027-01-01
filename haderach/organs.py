@@ -64,6 +64,18 @@ _SYNAPSE_COLS = [
 _PROCEDURE_COLS = ["id", "directive", "when_learned", "context", "source"]
 
 
+def _like_escape(value: str) -> str:
+    """Escape ILIKE metacharacters so a user's ``%`` / ``_`` / ``\\`` in the
+    name are data, not wildcards (same helper as recall.py — repo precedent
+    2447165; Kira review #4, 2027-01-01)."""
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
 # ---------------------------------------------------------------------------
 # Corrections — "what I got wrong → what it became"
 # ---------------------------------------------------------------------------
@@ -179,7 +191,7 @@ def get_bond(conn: Any, entity_name: str) -> Optional[Dict[str, Any]]:
             FROM lilith_bonds
             WHERE entity_name ILIKE %s;
             """,
-            (f"%{entity_name}%",),
+            (f"%{_like_escape(entity_name)}%",),
         )
         row = cur.fetchone()
         return dict(zip(_BOND_COLS, row)) if row else None
@@ -253,6 +265,7 @@ def synapses_for_node(conn: Any, node_name: str, limit: int = 20) -> List[Dict[s
     limit = max(1, int(limit))
     try:
         cur = conn.cursor()
+        pattern = f"%{_like_escape(node_name)}%"
         cur.execute(
             f"""
             SELECT {", ".join(_SYNAPSE_COLS)}
@@ -261,7 +274,7 @@ def synapses_for_node(conn: Any, node_name: str, limit: int = 20) -> List[Dict[s
             ORDER BY synaptic_weight DESC, last_fired DESC
             LIMIT %s;
             """,
-            (f"%{node_name}%", f"%{node_name}%", limit),
+            (pattern, pattern, limit),
         )
         return [dict(zip(_SYNAPSE_COLS, r)) for r in cur.fetchall()]
     except Exception:

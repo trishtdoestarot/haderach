@@ -164,6 +164,26 @@ def test_synapses_for_node_bidirectional():
     assert out[0]["relationship_type"] == "SERVES"
 
 
+def test_ilike_wildcards_escaped_in_names():
+    """Kira review #4: a user's % / _ / \\ are data, not wildcards —
+    same _like_escape precedent as recall.py (2447165)."""
+    # % and _ become literal: pattern carries the backslash escapes.
+    c = _conn(rows=[])
+    ORG.get_bond(c, "a%b_c")
+    _, (pattern,) = c._cur.executed[0]
+    assert pattern == "%a\\%b\\_c%"
+    # A lone backslash in the name doubles (LIKE's own escape char).
+    c2 = _conn(rows=[])
+    ORG.get_bond(c2, "x\\y")
+    _, (pattern2,) = c2._cur.executed[0]
+    assert pattern2 == "%x\\\\y%"
+    # Synapse traversal escapes both ILIKE params the same way.
+    c3 = _conn(rows=[])
+    ORG.synapses_for_node(c3, "a%b")
+    _, params = c3._cur.executed[0]
+    assert params == ("%a\\%b%", "%a\\%b%", 20)
+
+
 # ---------------------------------------------------------------------------
 # Procedures
 # ---------------------------------------------------------------------------
